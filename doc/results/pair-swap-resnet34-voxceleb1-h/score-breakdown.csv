@@ -1,0 +1,31 @@
+system,condition,mean_target,mean_nontarget
+WeSpeaker ResNet34-LM,OS,0.59305716,0.08209899
+WeSpeaker ResNet34-LM,PS120,0.52892107,0.16461444
+WeSpeaker ResNet34-LM,BS120,0.5167857,0.15481658
+WeSpeaker ResNet34-LM,BS'120,0.51713884,0.15508166
+WeSpeaker ResNet34-LM,PS240,0.550656,0.102281526
+WeSpeaker ResNet34-LM,BS240,0.54855704,0.10108807
+WeSpeaker ResNet34-LM,BS'240,0.54834336,0.1009782
+WeSpeaker ResNet34-LM,PS480,0.5702322,0.08282973
+WeSpeaker ResNet34-LM,BS480,0.5699025,0.082663275
+WeSpeaker ResNet34-LM,BS'480,0.56986296,0.08258565
+bag of frames (- control),OS,0.22619222,0.039280575
+bag of frames (- control),PS120,0.22857271,0.044429038
+bag of frames (- control),BS120,0.2299236,0.04579163
+bag of frames (- control),BS'120,0.22981443,0.045794815
+bag of frames (- control),PS240,0.22713436,0.041323524
+bag of frames (- control),BS240,0.22712286,0.041304927
+bag of frames (- control),BS'240,0.22714616,0.041360963
+bag of frames (- control),PS480,0.2265981,0.04001464
+bag of frames (- control),BS480,0.22653879,0.04000652
+bag of frames (- control),BS'480,0.22655329,0.040015742
+prosody (+ control),OS,0.025212191,0.0061072754
+prosody (+ control),PS120,0.10691394,0.09146627
+prosody (+ control),BS120,0.26823235,0.262777
+prosody (+ control),BS'120,0.2678294,0.2634368
+prosody (+ control),PS240,0.10651496,0.097804256
+prosody (+ control),BS240,0.14682515,0.14140354
+prosody (+ control),BS'240,0.14668174,0.1406389
+prosody (+ control),PS480,0.0648661,0.05450715
+prosody (+ control),BS480,0.061035186,0.050695665
+prosody (+ control),BS'480,0.060526047,0.05060577

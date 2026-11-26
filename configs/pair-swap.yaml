@@ -1,0 +1,12 @@
+# Pair-swap test (src/pair_swap.py, doc/sst-pair-swap-test-plan.ipynb).
+model: resnet34                 # resnet34 | w2vbert
+vox1: ~/.cache/datasets/voxceleb1   # overridden by $VOX1 (the job's staged copy)
+trials: list_test_hard2.txt     # VoxCeleb1-H cleaned
+max_trials: null                # a number for a smoke test
+crop_s: 3.84
+fade_s: 0.005
+blocks_ms: [120, 240, 480]
+batch_size: 32                  # utterances per batch (x 10 conditions)
+num_workers: 8                  # overridden by SLURM_CPUS_PER_TASK
+n_boot: 1000
+margin_rel: 0.10                # equivalence margin, relative to EER(PS_b)

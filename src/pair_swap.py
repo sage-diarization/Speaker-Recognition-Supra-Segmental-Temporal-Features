@@ -1,0 +1,324 @@
+"""Pair-swap test of supra-segmental temporal information (SST) use, for one
+pretrained speaker-verification model on a VoxCeleb1 trial list.
+
+The method, its checks and the reasoning behind it are in
+doc/sst-pair-swap-test-plan.ipynb; this module is the same procedure for the
+full trial lists. Every trial utterance's central crop is embedded in 10
+conditions (OS; PS, BS and BS' for every block size) by three systems:
+
+- the model under test,
+- a hand-built prosody system (positive control: its speaker information is
+  in the temporal arrangement of energy, voicing and pitch contours),
+- the mean/std of the fbank frames (negative control: order-free).
+
+Usage: python -m src.pair_swap configs/pair-swap.yaml
+Writes embeddings, scores and result tables to $OUTPUT_DIR (default ./pair-swap-output).
+"""
+
+import json
+import os
+import sys
+import time
+import zlib
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pandas as pd
+import soundfile as sf
+import torch
+import yaml
+
+from .data.features import compute_w2vbert_features, compute_wespeaker_fbank
+from .models.common import resolve_checkpoint
+from .models.pretrained_wespeaker import WeSpeakerResNet34
+
+SR = 16000
+
+
+def report(obj):
+    print("::orx::", json.dumps(obj), flush=True)
+
+
+# --- manipulation (identical to the notebook's) ---------------------------------
+
+def central_crop(w, crop_s, fade_s):
+    n, m = round(crop_s * SR), round(fade_s * SR / 2)
+    if len(w) < n + 2 * m:
+        raise ValueError(f"utterance of {len(w) / SR:.2f} s is shorter than the crop")
+    s = (len(w) - n) // 2
+    return w[s - m: s + n + m]
+
+
+def arrange(x, b_s, order, fade_s):
+    m, b = round(fade_s * SR / 2), round(b_s * SR)
+    n = (len(x) - 2 * m) // b
+    assert n * b == len(x) - 2 * m and sorted(order) == list(range(n))
+    fade_in = 0.5 - 0.5 * np.cos(np.pi * (np.arange(2 * m) + 0.5) / (2 * m))
+    out = np.zeros(n * b + 2 * m, dtype=x.dtype)
+    for k, i in enumerate(order):
+        block = x[i * b: (i + 1) * b + 2 * m].copy()
+        if k > 0:
+            block[:2 * m] *= fade_in
+        if k < n - 1:
+            block[-2 * m:] *= 1 - fade_in
+        out[k * b: (k + 1) * b + 2 * m] += block
+    return out[m:-m]
+
+
+def jumps(order):
+    return np.array([j - i - 1 for i, j in zip(order, order[1:])])
+
+
+def pair_swap(n):
+    order = [i for k in range(0, n - 1, 2) for i in (k + 1, k)]
+    return order + ([n - 1] if n % 2 else [])
+
+
+def block_shuffle(n, rng, min_jump=2):
+    while True:
+        order = rng.permutation(n)
+        if np.all(np.abs(jumps(order)) >= min_jump):
+            return [int(i) for i in order]
+
+
+def conditions(blocks_ms):
+    return ["OS"] + [f"{kind}{b}" for b in blocks_ms for kind in ("PS", "BS", "BS'")]
+
+
+def condition_input(x, utt, cond, crop_s, fade_s):
+    m = round(fade_s * SR / 2)
+    if cond == "OS":
+        return x[m:-m]
+    kind, b_ms = cond.rstrip("0123456789"), int(cond.lstrip("PSBS'"))
+    n = round(crop_s * 1000 / b_ms)
+    assert n * b_ms == round(crop_s * 1000)
+    if kind == "PS":
+        order = pair_swap(n)
+    else:
+        order = block_shuffle(n, np.random.default_rng([zlib.crc32(utt.encode()), 0 if kind == "BS" else 1]))
+    return arrange(x, b_ms / 1000, order, fade_s)
+
+
+# --- positive control: order-dependent prosody features -------------------------
+
+def prosody_features(y, hop=160, win=640):
+    """17 features that exist only in the temporal arrangement: modulation
+    spectra (0.25-4 Hz) of the energy, voicing and pitch contours, pitch and
+    energy slopes, and energy autocorrelation at 250/500/1000 ms."""
+    n = (len(y) - win) // hop + 1
+    frames = np.lib.stride_tricks.sliding_window_view(y, win)[::hop][:n] * np.hanning(win)
+    energy = 10 * np.log10((frames ** 2).mean(1) + 1e-10)
+    ac = np.fft.irfft(np.abs(np.fft.rfft(frames, 2 * win)) ** 2)[:, :win]
+    ac = ac / (ac[:, :1] + 1e-10)
+    lo, hi = SR // 400, SR // 60
+    lag = lo + np.argmax(ac[:, lo:hi], 1)
+    voiced = (ac[np.arange(n), lag] > 0.45) & (energy > np.percentile(energy, 30))
+    pitch = 12 * np.log2(SR / lag / 100.0)
+    idx = np.flatnonzero(voiced)
+    pitch = np.interp(np.arange(n), idx, pitch[idx]) if len(idx) > 5 else np.zeros(n)
+
+    def bands(x, fs=100, edges=((0.25, 0.5), (0.5, 1), (1, 2), (2, 4))):
+        p = np.abs(np.fft.rfft((x - x.mean()) * np.hanning(len(x)), 4096)) ** 2
+        f = np.fft.rfftfreq(4096, 1 / fs)
+        total = p[(f >= 0.25) & (f < 8)].sum() + 1e-10
+        return [p[(f >= a) & (f < c)].sum() / total for a, c in edges]
+
+    t = np.arange(n)
+    slope = lambda x: np.polyfit(t, x, 1)[0] * n / (x.std() + 1e-6)
+    ez = (energy - energy.mean()) / (energy.std() + 1e-6)
+    return np.array(bands(energy) + bands(voiced.astype(float)) + bands(pitch)
+                    + [slope(pitch), slope(energy)] + [np.mean(ez[l:] * ez[:-l]) for l in (25, 50, 100)],
+                    dtype=np.float32)
+
+
+# --- models ---------------------------------------------------------------------
+
+def build_model(name):
+    if name == "resnet34":
+        model = WeSpeakerResNet34()
+        state = torch.load(resolve_checkpoint("Wespeaker/wespeaker-voxceleb-resnet34-LM:avg_model"), map_location="cpu")
+        model.load_state_dict({k: v for k, v in state.items() if not k.startswith("projection.")})
+    elif name == "w2vbert":
+        from .models.pretrained_w2vbert import build_w2vbert_sv
+        model = build_w2vbert_sv(NS(w2vbert=NS(pretrained="facebook/w2v-bert-2.0"), pretrained=NS(
+            checkpoint="zl389/w2v-bert-2.0_SV:Adapter_MFA_voxceleb2/s3/adapter_mfa_vox2_s3_0.18.pth")))
+    else:
+        raise ValueError(name)
+    return model.requires_grad_(False).eval()
+
+
+def featurize(model_name, y):
+    # Module-level (not a lambda): DataLoader workers are started with forkserver and pickle the dataset.
+    if model_name == "resnet34":
+        return compute_wespeaker_fbank(y, NS(sample_rate=SR))
+    return compute_w2vbert_features(y, NS(sample_rate=SR))
+
+
+def collate(batch):
+    return batch
+
+
+class Utterances(torch.utils.data.Dataset):
+    def __init__(self, utts, cfg):
+        self.utts, self.cfg = utts, cfg
+        self.conds = conditions(cfg["blocks_ms"])
+
+    def __len__(self):
+        return len(self.utts)
+
+    def __getitem__(self, i):
+        utt = self.utts[i]
+        w, sr = sf.read(self.cfg["vox1"] / "wav" / utt, dtype="float32")
+        assert sr == SR
+        x = central_crop(w, self.cfg["crop_s"], self.cfg["fade_s"])
+        feats, bag, pros = [], [], []
+        for cond in self.conds:
+            y = condition_input(x, utt, cond, self.cfg["crop_s"], self.cfg["fade_s"])
+            f = featurize(self.cfg["model"], y)
+            fb = compute_wespeaker_fbank(y, NS(sample_rate=SR)) if self.cfg["model"] != "resnet34" else f
+            feats.append(torch.from_numpy(np.asarray(f, dtype=np.float32)))
+            bag.append(np.concatenate([fb.mean(0), fb.std(0)]).astype(np.float32))
+            pros.append(prosody_features(y))
+        return i, torch.stack(feats), np.stack(bag), np.stack(pros)
+
+
+def embed(cfg, utts):
+    model = build_model(cfg["model"])
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model.to(device)
+    data = torch.utils.data.DataLoader(Utterances(utts, cfg), batch_size=cfg["batch_size"],
+                                       num_workers=cfg["num_workers"], collate_fn=collate)
+    n_cond = len(conditions(cfg["blocks_ms"]))
+    out = {"model": None, "bag of frames (- control)": None, "prosody (+ control)": None}
+    t0, done = time.time(), 0
+    report({"phase": "embed", "step": 0, "of": len(utts), "unit": "utterances"})
+    for batch in data:
+        idx = [b[0] for b in batch]
+        x = torch.cat([b[1] for b in batch]).to(device)  # (batch * n_cond, frames, dims)
+        with torch.no_grad(), torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
+            e = model(x[:, None]).backend.float().cpu().numpy().reshape(len(batch), n_cond, -1)
+        for name, part in (("model", e), ("bag of frames (- control)", np.stack([b[2] for b in batch])),
+                           ("prosody (+ control)", np.stack([b[3] for b in batch]))):
+            if out[name] is None:
+                out[name] = np.zeros((len(utts), n_cond, part.shape[-1]), dtype=np.float32)
+            out[name][idx] = part
+        done += len(batch)
+        report({"step": done, "t": time.time() - t0})
+    return out
+
+
+# --- statistics -----------------------------------------------------------------
+
+def eer_curve(scores, labels):
+    order = np.argsort(scores, kind="stable")
+    return order, labels[order]
+
+
+def weighted_eer(order_labels, weights_sorted):
+    tar = weights_sorted * order_labels
+    non = weights_sorted * (1 - order_labels)
+    frr = np.cumsum(tar) / tar.sum()          # targets at or below the threshold
+    far = 1 - np.cumsum(non) / non.sum()      # non-targets above it
+    k = np.argmin(np.abs(frr - far))
+    return (frr[k] + far[k]) / 2
+
+
+def analyse(name, scores, labels, speakers, blocks_ms, n_boot, margin_rel):
+    conds = list(scores)
+    curves = {c: eer_curve(scores[c], labels) for c in conds}
+    ones = np.ones(len(labels))
+    point = {c: weighted_eer(curves[c][1], ones[curves[c][0]]) for c in conds}
+    uniq, inv = np.unique(speakers, return_inverse=True)
+    boot = {c: np.empty(n_boot) for c in conds}
+    rng = np.random.default_rng(0)
+    for r in range(n_boot):
+        w = np.bincount(rng.integers(0, len(uniq), len(uniq)), minlength=len(uniq))[inv].astype(float)
+        for c in conds:
+            boot[c][r] = weighted_eer(curves[c][1], w[curves[c][0]])
+    rows = []
+    for b in blocks_ms:
+        ps, bs, bs2 = f"PS{b}", f"BS{b}", f"BS'{b}"
+        d = point[bs] - point[ps]
+        db, pb = boot[bs] - boot[ps], boot[bs2] - boot[bs]
+        lo95, hi95 = np.percentile(db, [2.5, 97.5])
+        lo90, hi90 = np.percentile(db, [5, 95])
+        margin = margin_rel * point[ps]
+        verdict = ("uses SST above 2b" if lo95 > 0 and abs(d) > abs(point[bs2] - point[bs])
+                   else "no relevant SST use above 2b" if -margin < lo90 and hi90 < margin else "inconclusive")
+        rows.append({"system": name, "b_ms": b, "eer_os": 100 * point["OS"], "eer_ps": 100 * point[ps],
+                     "eer_bs": 100 * point[bs], "delta": 100 * d, "delta_lo95": 100 * lo95, "delta_hi95": 100 * hi95,
+                     "delta_lo90": 100 * lo90, "delta_hi90": 100 * hi90, "margin": 100 * margin,
+                     "delta_headroom": d / (0.5 - point[ps]),
+                     "a_ps_os": 100 * (point[ps] - point["OS"]), "placebo": 100 * (point[bs2] - point[bs]),
+                     "placebo_lo95": 100 * np.percentile(pb, 2.5), "placebo_hi95": 100 * np.percentile(pb, 97.5),
+                     "mde": 100 * (hi95 - lo95) / 2, "verdict": verdict})
+    return rows
+
+
+def main(config_path):
+    cfg = yaml.safe_load(open(config_path))
+    cfg["vox1"] = Path(os.path.expandvars(os.environ.get("VOX1", cfg["vox1"]))).expanduser()
+    cfg["num_workers"] = int(os.environ.get("SLURM_CPUS_PER_TASK", cfg.get("num_workers", 4)))
+    out_dir = Path(os.environ.get("OUTPUT_DIR", "pair-swap-output"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print("config:", {k: str(v) for k, v in cfg.items()}, flush=True)
+
+    trials = pd.read_csv(cfg["vox1"] / cfg["trials"], sep=" ", names=["label", "enrol", "test"])
+    if cfg.get("max_trials"):
+        trials = trials.sample(cfg["max_trials"], random_state=0).reset_index(drop=True)
+    utts = sorted(set(trials.enrol) | set(trials.test))
+    print(f"{len(trials)} trials, {len(utts)} utterances, {trials.enrol.str[:7].nunique()} enrolment speakers", flush=True)
+
+    emb = embed(cfg, utts)
+    np.savez(out_dir / "embeddings.npz", utts=np.array(utts), conditions=np.array(conditions(cfg["blocks_ms"])),
+             **{k.split(" ")[0]: v for k, v in emb.items()})
+
+    report({"phase": "analyse", "step": 0, "of": len(emb), "unit": "systems"})
+    ix = {u: i for i, u in enumerate(utts)}
+    a, t = trials.enrol.map(ix).to_numpy(), trials.test.map(ix).to_numpy()
+    labels, speakers = trials.label.to_numpy(), trials.enrol.str[:7].to_numpy()
+    conds = conditions(cfg["blocks_ms"])
+    rows, breakdown, sensitivity = [], [], []
+    model_name = {"resnet34": "WeSpeaker ResNet34-LM", "w2vbert": "w2v-BERT 2.0 SV"}[cfg["model"]]
+    for done, (key, e) in enumerate(emb.items(), 1):
+        name = model_name if key == "model" else key
+        if key == "prosody (+ control)":   # z-scored with the OS features of all test utterances (no training)
+            e = (e - e[:, 0].mean(0)) / (e[:, 0].std(0) + 1e-9)
+        if key == "bag of frames (- control)":
+            e = e - e[:, 0].mean(0)
+        e = e / np.linalg.norm(e, axis=-1, keepdims=True)
+        scores = {c: np.einsum("nd,nd->n", e[a, k], e[t, k]) for k, c in enumerate(conds)}
+        np.savez(out_dir / f"scores-{key.split(' ')[0]}.npz", labels=labels, **scores)
+        rows += analyse(name, scores, labels, speakers, cfg["blocks_ms"], cfg["n_boot"], cfg["margin_rel"])
+        for c in conds:
+            breakdown.append({"system": name, "condition": c, "mean_target": scores[c][labels == 1].mean(),
+                              "mean_nontarget": scores[c][labels == 0].mean()})
+        for b in cfg["blocks_ms"]:
+            dist = lambda c1, c2: float(np.mean(1 - np.sum(e[:, conds.index(c1)] * e[:, conds.index(c2)], -1)))
+            sensitivity.append({"system": name, "b_ms": b, "d_ps_os": dist(f"PS{b}", "OS"), "d_bs_os": dist(f"BS{b}", "OS"),
+                                "d_bs_bs2": dist(f"BS{b}", f"BS'{b}")})
+        report({"step": done})
+
+    res = pd.DataFrame(rows)
+    sens = pd.DataFrame(sensitivity)
+    sens["excess"] = sens.d_bs_os - sens.d_ps_os
+    res.to_csv(out_dir / "results.csv", index=False)
+    pd.DataFrame(breakdown).to_csv(out_dir / "score-breakdown.csv", index=False)
+    sens.to_csv(out_dir / "embedding-sensitivity.csv", index=False)
+    with pd.option_context("display.width", 250, "display.max_columns", 30):
+        print("\n=== RESULTS (EER in %-points) ===\n", res.round(3).to_string(index=False))
+        print("\n=== SCORE BREAKDOWN ===\n", pd.DataFrame(breakdown).round(4).to_string(index=False))
+        print("\n=== EMBEDDING SENSITIVITY ===\n", sens.round(4).to_string(index=False), flush=True)
+    for r in rows:
+        report({"row": "delta", "m": {"system": r["system"], "b_ms": r["b_ms"], "delta": round(r["delta"], 4),
+                                      "delta_lo95": round(r["delta_lo95"], 4), "delta_hi95": round(r["delta_hi95"], 4),
+                                      "eer_ps": round(r["eer_ps"], 4), "verdict": r["verdict"]}})
+    m = res[res.system == model_name]
+    report({"m": {"model_eer_os": round(float(m.eer_os.iloc[0]), 4),
+                  "model_mde_240": round(float(m[m.b_ms == 240].mde.iloc[0]), 4),
+                  "model_margin_240": round(float(m[m.b_ms == 240].margin.iloc[0]), 4)}})
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
