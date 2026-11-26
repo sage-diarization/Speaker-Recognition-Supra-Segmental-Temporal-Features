@@ -7,6 +7,8 @@ NOTEBOOK="$1"
 report() { printf '::orx:: %s\n' "$1"; }
 
 report '{"phase":"install"}'
+# orx starts this script in a non-login shell, where Lmod is not initialized yet.
+type module >/dev/null 2>&1 || source /etc/profile.d/lmod.sh
 module load python
 module load uv
 uv sync --frozen
