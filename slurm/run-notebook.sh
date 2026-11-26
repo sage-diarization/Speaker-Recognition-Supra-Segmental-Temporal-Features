@@ -1,0 +1,26 @@
+#!/bin/bash
+# Executes a notebook of doc/ on a cluster node: installs the locked
+# environment, stages VoxCeleb1 (only) onto node-local /scratch, runs every cell.
+# Usage: bash slurm/run-notebook.sh doc/<notebook>.ipynb
+set -eo pipefail
+NOTEBOOK="$1"
+report() { printf '::orx:: %s\n' "$1"; }
+
+report '{"phase":"install"}'
+module load python
+module load uv
+uv sync --frozen
+
+report '{"phase":"stage"}'
+VOXCELEB_PACKAGE="${VOXCELEB_PACKAGE:-$HOME/datasets/voxceleb1}"
+export VOX1="/scratch/${SLURM_JOB_ID:-$$}/voxceleb1"
+mkdir -p "$VOX1"
+trap 'rm -rf "/scratch/${SLURM_JOB_ID:-$$}"' EXIT
+NTHREADS=${SLURM_CPUS_PER_TASK:-4}
+printf '%s\0' "$VOXCELEB_PACKAGE"/*.tar | xargs -0 -P "$NTHREADS" -I{} tar xf {} -C "$VOX1"
+[ -d "$VOX1/wav" ] && [ -f "$VOX1/veri_test2.txt" ] || { echo "VoxCeleb1 staging failed"; exit 1; }
+du -sh "$VOX1"
+
+cd "$(dirname "$NOTEBOOK")"
+NB_BATCH=1 PYTHONUNBUFFERED=1 uv run --frozen --with nbclient --with ipykernel \
+    python ../slurm/execute_notebook.py "$(basename "$NOTEBOOK")"
