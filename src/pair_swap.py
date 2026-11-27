@@ -82,21 +82,82 @@ def block_shuffle(n, rng, min_jump=2):
             return [int(i) for i in order]
 
 
-def conditions(blocks_ms):
-    return ["OS"] + [f"{kind}{b}" for b in blocks_ms for kind in ("PS", "BS", "BS'")]
+def conditions(cfg):
+    """The test conditions: cfg["conditions"] if given, else OS and PS/BS/BS' for every block size."""
+    if cfg.get("conditions"):
+        return list(cfg["conditions"])
+    return ["OS"] + [f"{kind}{b}" for b in cfg["blocks_ms"] for kind in ("PS", "BS", "BS'")]
+
+
+def split_condition(cond):
+    kind = cond.rstrip("0123456789")
+    return kind, int(cond[len(kind):])
+
+
+def join_matrices(x, b_ms, fade_s, offset=2):
+    """Roughness of every possible join (block i followed by block j) of the
+    crop x: the log-mel distance and the log-energy jump between the frame
+    `offset` frames (10 ms each) before block i's end and the one after block
+    j's start -- the measure of the notebook's join check (section 8)."""
+    import torchaudio.compliance.kaldi as kaldi
+    m = round(fade_s * SR / 2)
+    F = kaldi.fbank(torch.from_numpy(np.ascontiguousarray(x[m:-m]))[None] * 32768, num_mel_bins=80, dither=0.0,
+                    window_type="hamming").numpy()
+    B = b_ms // 10
+    n = len(x[m:-m]) // round(b_ms * SR / 1000)
+    end = F[[min((i + 1) * B - offset, len(F) - 1) for i in range(n)]]
+    start = F[[i * B + offset - 1 for i in range(n)]]
+    R = np.linalg.norm(end[:, None] - start[None], axis=-1)
+    energy = lambda frames: np.log(np.exp(frames).sum(1))
+    E = np.abs(energy(end)[:, None] - energy(start)[None])
+    return R, E
+
+
+def roughness_matched_shuffle(n, rng, R, E, min_jump=4, iters=4000):
+    """A random block order whose joins are, on average, as rough as PS's:
+    start from a random order whose neighbours are at least `min_jump` blocks
+    apart (so smooth joins can't come from blocks that were close in time,
+    which would restore order), then swap pairs of blocks while that lowers
+    the squared relative differences of the mean spectral and loudness join
+    roughness to PS's."""
+    ps = np.array(pair_swap(n))
+    target_r, target_e = R[ps[:-1], ps[1:]].mean(), E[ps[:-1], ps[1:]].mean()
+    cost = lambda o: (R[o[:-1], o[1:]].mean() / target_r - 1) ** 2 + (E[o[:-1], o[1:]].mean() / target_e - 1) ** 2
+    order = np.array(block_shuffle(n, rng, min_jump))
+    c = cost(order)
+    for _ in range(iters):
+        i, j = rng.choice(n, 2, replace=False)
+        cand = order.copy()
+        cand[i], cand[j] = cand[j], cand[i]
+        if np.any(np.abs(jumps(cand)) < min_jump):
+            continue
+        c2 = cost(cand)
+        if c2 <= c:
+            order, c = cand, c2
+        if c < 1e-4:
+            break
+    return [int(v) for v in order]
+
+
+SHUFFLE_SEEDS = {"BS": 0, "BS'": 1, "RM": 2, "RM'": 3}
 
 
 def condition_input(x, utt, cond, crop_s, fade_s):
     m = round(fade_s * SR / 2)
     if cond == "OS":
         return x[m:-m]
-    kind, b_ms = cond.rstrip("0123456789"), int(cond.lstrip("PSBS'"))
+    kind, b_ms = split_condition(cond)
     n = round(crop_s * 1000 / b_ms)
     assert n * b_ms == round(crop_s * 1000)
+    rng = np.random.default_rng([zlib.crc32(utt.encode()), SHUFFLE_SEEDS.get(kind, 0)])
     if kind == "PS":
         order = pair_swap(n)
+    elif kind in ("BS", "BS'"):
+        order = block_shuffle(n, rng)
+    elif kind in ("RM", "RM'"):
+        order = roughness_matched_shuffle(n, rng, *join_matrices(x, b_ms, fade_s))
     else:
-        order = block_shuffle(n, np.random.default_rng([zlib.crc32(utt.encode()), 0 if kind == "BS" else 1]))
+        raise ValueError(cond)
     return arrange(x, b_ms / 1000, order, fade_s)
 
 
@@ -143,15 +204,65 @@ def build_model(name):
         from .models.pretrained_w2vbert import build_w2vbert_sv
         model = build_w2vbert_sv(NS(w2vbert=NS(pretrained="facebook/w2v-bert-2.0"), pretrained=NS(
             checkpoint="zl389/w2v-bert-2.0_SV:Adapter_MFA_voxceleb2/s3/adapter_mfa_vox2_s3_0.18.pth")))
+    elif name == "wavlm":
+        model = build_wavlm_ecapa_from_hub()
     else:
         raise ValueError(name)
     return model.requires_grad_(False).eval()
+
+
+WAVLM_REPO = "prj-beatrice/unispeech-wavlm-large-ecapa-tdnn-torch-native"
+WAVLM_REVISION = "13ad4fcc740cbd47992bcc2aaa59186d4072b7c9"
+
+
+class WavLMWaveform(torch.nn.Module):
+    """WavLM Large + ECAPA-TDNN on a waveform: the utterance layer-normalized
+    as a whole (WavLM Large's cfg.normalize), WavLM's convolutional feature
+    encoder, then the repo's WavLMECAPA (src/models/pretrained_wavlm.py)."""
+
+    def __init__(self, feature_extractor, head):
+        super().__init__()
+        self.feature_extractor, self.head = feature_extractor, head
+
+    def forward(self, x):
+        # x: (batch, 1, samples)
+        x = x.squeeze(1)
+        x = torch.nn.functional.layer_norm(x, x.shape[-1:])
+        frames = self.feature_extractor(x).transpose(1, 2)  # (batch, frames, 512)
+        return self.head(frames[:, None])
+
+
+def build_wavlm_ecapa_from_hub():
+    """UniSpeech's WavLM Large + ECAPA-TDNN speaker-verification checkpoint
+    (Chen et al. 2022, fine-tuned on VoxCeleb2; 1.154% EER on VoxCeleb1-H),
+    from its Hugging Face re-upload. Only the weights (safetensors, pure data)
+    are downloaded; they are loaded into the repo's own modules, so no code
+    from the Hub is run. The upload's architecture is microsoft/wavlm-large's."""
+    from huggingface_hub import hf_hub_download
+    from safetensors.torch import load_file
+    from transformers import WavLMConfig, WavLMModel
+    from .models.pretrained_wavlm import WAVLM_CONFIG, WavLMECAPA
+
+    state = load_file(hf_hub_download(WAVLM_REPO, "model.safetensors", revision=WAVLM_REVISION))
+    wavlm = WavLMModel(WavLMConfig.from_pretrained(WAVLM_CONFIG))
+    wavlm.load_state_dict({k[len("wavlm."):]: v for k, v in state.items() if k.startswith("wavlm.")})  # strict
+    head = WavLMECAPA(wavlm)
+    head_state = {"feature_weight": state["feature_weight"],
+                  **{k[len("ecapa."):]: v for k, v in state.items() if k.startswith("ecapa.")}}
+    missing, unexpected = head.load_state_dict(head_state, strict=False)
+    missing = [k for k in missing if not k.startswith(("feature_projection.", "encoder."))]  # loaded with wavlm
+    other = [k for k in state if not k.startswith(("wavlm.", "ecapa.")) and k != "feature_weight"]
+    if missing or unexpected or other:
+        raise ValueError(f"WavLM checkpoint doesn't match: missing {missing}, unexpected {unexpected}, other {other}")
+    return WavLMWaveform(wavlm.feature_extractor, head)
 
 
 def featurize(model_name, y):
     # Module-level (not a lambda): DataLoader workers are started with forkserver and pickle the dataset.
     if model_name == "resnet34":
         return compute_wespeaker_fbank(y, NS(sample_rate=SR))
+    if model_name == "wavlm":
+        return y  # the waveform: WavLMWaveform normalizes it itself
     return compute_w2vbert_features(y, NS(sample_rate=SR))
 
 
@@ -162,7 +273,7 @@ def collate(batch):
 class Utterances(torch.utils.data.Dataset):
     def __init__(self, utts, cfg):
         self.utts, self.cfg = utts, cfg
-        self.conds = conditions(cfg["blocks_ms"])
+        self.conds = conditions(cfg)
 
     def __len__(self):
         return len(self.utts)
@@ -177,10 +288,12 @@ class Utterances(torch.utils.data.Dataset):
             y = condition_input(x, utt, cond, self.cfg["crop_s"], self.cfg["fade_s"])
             f = featurize(self.cfg["model"], y)
             fb = compute_wespeaker_fbank(y, NS(sample_rate=SR)) if self.cfg["model"] != "resnet34" else f
-            feats.append(torch.from_numpy(np.asarray(f, dtype=np.float32)))
+            feats.append(np.asarray(f, dtype=np.float32))
             bag.append(np.concatenate([fb.mean(0), fb.std(0)]).astype(np.float32))
             pros.append(prosody_features(y))
-        return i, torch.stack(feats), np.stack(bag), np.stack(pros)
+        # numpy, not torch tensors: tensors leave the worker through shared memory with one file descriptor each,
+        # which can exhaust the descriptors ("received 0 items of ancdata"); arrays are pickled through the pipe.
+        return i, np.stack(feats), np.stack(bag), np.stack(pros)
 
 
 def embed(cfg, utts):
@@ -189,13 +302,13 @@ def embed(cfg, utts):
     model.to(device)
     data = torch.utils.data.DataLoader(Utterances(utts, cfg), batch_size=cfg["batch_size"],
                                        num_workers=cfg["num_workers"], collate_fn=collate)
-    n_cond = len(conditions(cfg["blocks_ms"]))
+    n_cond = len(conditions(cfg))
     out = {"model": None, "bag of frames (- control)": None, "prosody (+ control)": None}
     t0, done = time.time(), 0
     report({"phase": "embed", "step": 0, "of": len(utts), "unit": "utterances"})
     for batch in data:
         idx = [b[0] for b in batch]
-        x = torch.cat([b[1] for b in batch]).to(device)  # (batch * n_cond, frames, dims)
+        x = torch.from_numpy(np.concatenate([b[1] for b in batch])).to(device)  # (batch * n_cond, frames, dims)
         with torch.no_grad(), torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
             e = model(x[:, None]).backend.float().cpu().numpy().reshape(len(batch), n_cond, -1)
         for name, part in (("model", e), ("bag of frames (- control)", np.stack([b[2] for b in batch])),
@@ -224,7 +337,26 @@ def weighted_eer(order_labels, weights_sorted):
     return (frr[k] + far[k]) / 2
 
 
-def analyse(name, scores, labels, speakers, blocks_ms, n_boot, margin_rel):
+def decide(lo95, lo90, hi90, delta, placebo, margin):
+    """The four outcomes of the plan notebook's section 10."""
+    detected = lo95 > 0 and abs(delta) > abs(placebo)
+    equivalent = -margin < lo90 and hi90 < margin
+    if detected:
+        return "detectable but negligible" if equivalent else "relevant SST use"
+    return "no relevant SST use" if equivalent else "inconclusive"
+
+
+def shuffle_pairs(conds):
+    """(block size, shuffle kind) for every shuffle that has its PS, its second seed and OS among the conditions."""
+    out = []
+    for c in conds:
+        kind, b = split_condition(c) if c != "OS" else (None, None)
+        if kind in ("BS", "RM") and f"PS{b}" in conds and f"{kind}'{b}" in conds:
+            out.append((b, kind))
+    return out
+
+
+def analyse(name, scores, labels, speakers, n_boot, margin_rel):
     conds = list(scores)
     curves = {c: eer_curve(scores[c], labels) for c in conds}
     ones = np.ones(len(labels))
@@ -237,16 +369,15 @@ def analyse(name, scores, labels, speakers, blocks_ms, n_boot, margin_rel):
         for c in conds:
             boot[c][r] = weighted_eer(curves[c][1], w[curves[c][0]])
     rows = []
-    for b in blocks_ms:
-        ps, bs, bs2 = f"PS{b}", f"BS{b}", f"BS'{b}"
+    for b, kind in shuffle_pairs(conds):
+        ps, bs, bs2 = f"PS{b}", f"{kind}{b}", f"{kind}'{b}"
         d = point[bs] - point[ps]
         db, pb = boot[bs] - boot[ps], boot[bs2] - boot[bs]
         lo95, hi95 = np.percentile(db, [2.5, 97.5])
         lo90, hi90 = np.percentile(db, [5, 95])
         margin = margin_rel * point[ps]
-        verdict = ("uses SST above 2b" if lo95 > 0 and abs(d) > abs(point[bs2] - point[bs])
-                   else "no relevant SST use above 2b" if -margin < lo90 and hi90 < margin else "inconclusive")
-        rows.append({"system": name, "b_ms": b, "eer_os": 100 * point["OS"], "eer_ps": 100 * point[ps],
+        verdict = decide(lo95, lo90, hi90, d, point[bs2] - point[bs], margin)
+        rows.append({"system": name, "b_ms": b, "shuffle": kind, "eer_os": 100 * point["OS"], "eer_ps": 100 * point[ps],
                      "eer_bs": 100 * point[bs], "delta": 100 * d, "delta_lo95": 100 * lo95, "delta_hi95": 100 * hi95,
                      "delta_lo90": 100 * lo90, "delta_hi90": 100 * hi90, "margin": 100 * margin,
                      "delta_headroom": d / (0.5 - point[ps]),
@@ -271,16 +402,17 @@ def main(config_path):
     print(f"{len(trials)} trials, {len(utts)} utterances, {trials.enrol.str[:7].nunique()} enrolment speakers", flush=True)
 
     emb = embed(cfg, utts)
-    np.savez(out_dir / "embeddings.npz", utts=np.array(utts), conditions=np.array(conditions(cfg["blocks_ms"])),
+    np.savez(out_dir / "embeddings.npz", utts=np.array(utts), conditions=np.array(conditions(cfg)),
              **{k.split(" ")[0]: v for k, v in emb.items()})
 
     report({"phase": "analyse", "step": 0, "of": len(emb), "unit": "systems"})
     ix = {u: i for i, u in enumerate(utts)}
     a, t = trials.enrol.map(ix).to_numpy(), trials.test.map(ix).to_numpy()
     labels, speakers = trials.label.to_numpy(), trials.enrol.str[:7].to_numpy()
-    conds = conditions(cfg["blocks_ms"])
+    conds = conditions(cfg)
     rows, breakdown, sensitivity = [], [], []
-    model_name = {"resnet34": "WeSpeaker ResNet34-LM", "w2vbert": "w2v-BERT 2.0 SV"}[cfg["model"]]
+    model_name = {"resnet34": "WeSpeaker ResNet34-LM", "w2vbert": "w2v-BERT 2.0 SV",
+                  "wavlm": "WavLM Large + ECAPA-TDNN"}[cfg["model"]]
     for done, (key, e) in enumerate(emb.items(), 1):
         name = model_name if key == "model" else key
         if key == "prosody (+ control)":   # z-scored with the OS features of all test utterances (no training)
@@ -290,14 +422,14 @@ def main(config_path):
         e = e / np.linalg.norm(e, axis=-1, keepdims=True)
         scores = {c: np.einsum("nd,nd->n", e[a, k], e[t, k]) for k, c in enumerate(conds)}
         np.savez(out_dir / f"scores-{key.split(' ')[0]}.npz", labels=labels, **scores)
-        rows += analyse(name, scores, labels, speakers, cfg["blocks_ms"], cfg["n_boot"], cfg["margin_rel"])
+        rows += analyse(name, scores, labels, speakers, cfg["n_boot"], cfg["margin_rel"])
         for c in conds:
             breakdown.append({"system": name, "condition": c, "mean_target": scores[c][labels == 1].mean(),
                               "mean_nontarget": scores[c][labels == 0].mean()})
-        for b in cfg["blocks_ms"]:
+        for b, kind in shuffle_pairs(conds):
             dist = lambda c1, c2: float(np.mean(1 - np.sum(e[:, conds.index(c1)] * e[:, conds.index(c2)], -1)))
-            sensitivity.append({"system": name, "b_ms": b, "d_ps_os": dist(f"PS{b}", "OS"), "d_bs_os": dist(f"BS{b}", "OS"),
-                                "d_bs_bs2": dist(f"BS{b}", f"BS'{b}")})
+            sensitivity.append({"system": name, "b_ms": b, "shuffle": kind, "d_ps_os": dist(f"PS{b}", "OS"),
+                                "d_bs_os": dist(f"{kind}{b}", "OS"), "d_bs_bs2": dist(f"{kind}{b}", f"{kind}'{b}")})
         report({"step": done})
 
     res = pd.DataFrame(rows)
@@ -311,13 +443,14 @@ def main(config_path):
         print("\n=== SCORE BREAKDOWN ===\n", pd.DataFrame(breakdown).round(4).to_string(index=False))
         print("\n=== EMBEDDING SENSITIVITY ===\n", sens.round(4).to_string(index=False), flush=True)
     for r in rows:
-        report({"row": "delta", "m": {"system": r["system"], "b_ms": r["b_ms"], "delta": round(r["delta"], 4),
+        report({"row": "delta", "m": {"system": f'{r["system"]} ({r["shuffle"]})', "b_ms": r["b_ms"], "delta": round(r["delta"], 4),
                                       "delta_lo95": round(r["delta_lo95"], 4), "delta_hi95": round(r["delta_hi95"], 4),
                                       "eer_ps": round(r["eer_ps"], 4), "verdict": r["verdict"]}})
     m = res[res.system == model_name]
+    at = m[(m.b_ms == 240) & (m.shuffle == "BS")] if ((m.b_ms == 240) & (m.shuffle == "BS")).any() else m.iloc[:1]
     report({"m": {"model_eer_os": round(float(m.eer_os.iloc[0]), 4),
-                  "model_mde_240": round(float(m[m.b_ms == 240].mde.iloc[0]), 4),
-                  "model_margin_240": round(float(m[m.b_ms == 240].margin.iloc[0]), 4)}})
+                  "model_mde_240": round(float(at.mde.iloc[0]), 4),
+                  "model_margin_240": round(float(at.margin.iloc[0]), 4)}})
 
 
 if __name__ == "__main__":

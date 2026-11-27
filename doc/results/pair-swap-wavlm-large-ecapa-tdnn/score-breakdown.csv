@@ -1,0 +1,31 @@
+system,condition,mean_target,mean_nontarget
+WavLM Large + ECAPA-TDNN,OS,0.57689655,0.043606985
+WavLM Large + ECAPA-TDNN,PS120,0.5491062,0.13670848
+WavLM Large + ECAPA-TDNN,BS120,0.53662884,0.13542832
+WavLM Large + ECAPA-TDNN,BS'120,0.53678936,0.13546185
+WavLM Large + ECAPA-TDNN,PS240,0.546149,0.06749154
+WavLM Large + ECAPA-TDNN,BS240,0.5426791,0.06795052
+WavLM Large + ECAPA-TDNN,BS'240,0.5425286,0.06794016
+WavLM Large + ECAPA-TDNN,PS480,0.55943173,0.04738748
+WavLM Large + ECAPA-TDNN,BS480,0.55835056,0.04757329
+WavLM Large + ECAPA-TDNN,BS'480,0.5583687,0.047553375
+bag of frames (- control),OS,0.22619222,0.039280575
+bag of frames (- control),PS120,0.22857271,0.044429038
+bag of frames (- control),BS120,0.2299236,0.04579163
+bag of frames (- control),BS'120,0.22981443,0.045794815
+bag of frames (- control),PS240,0.22713436,0.041323524
+bag of frames (- control),BS240,0.22712286,0.041304927
+bag of frames (- control),BS'240,0.22714616,0.041360963
+bag of frames (- control),PS480,0.2265981,0.04001464
+bag of frames (- control),BS480,0.22653879,0.04000652
+bag of frames (- control),BS'480,0.22655329,0.040015742
+prosody (+ control),OS,0.025212191,0.0061072754
+prosody (+ control),PS120,0.10691394,0.09146627
+prosody (+ control),BS120,0.26823235,0.262777
+prosody (+ control),BS'120,0.2678294,0.2634368
+prosody (+ control),PS240,0.10651496,0.097804256
+prosody (+ control),BS240,0.14682515,0.14140354
+prosody (+ control),BS'240,0.14668174,0.1406389
+prosody (+ control),PS480,0.0648661,0.05450715
+prosody (+ control),BS480,0.061035186,0.050695665
+prosody (+ control),BS'480,0.060526047,0.05060577

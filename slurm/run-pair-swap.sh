@@ -30,4 +30,7 @@ NTHREADS=${SLURM_CPUS_PER_TASK:-4}
 printf '%s\0' "$VOXCELEB_PACKAGE"/*.tar | xargs -0 -P "$NTHREADS" -I{} tar xf {} -C "$VOX1"
 [ -d "$VOX1/wav" ] && [ -f "$VOX1/list_test_hard2.txt" ] || { echo "VoxCeleb1 staging failed"; exit 1; }
 
+# One math-library thread per process: each DataLoader worker would otherwise start one per core (numpy/BLAS in the
+# w2v-BERT feature extractor), oversubscribing the CPUs about 30-fold. The GPU does the heavy work in the main process.
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 PYTHONUNBUFFERED=1 uv run --frozen python -m src.pair_swap "$CONFIG"
