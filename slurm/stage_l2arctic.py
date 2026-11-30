@@ -1,6 +1,7 @@
 """Unpacks only the audio of an L2-ARCTIC release archive to <dest>/<speaker>/wav/*.wav.
 
-Handles the release zip whether it holds speaker folders directly or one zip per speaker.
+Handles the release zip (one zip per speaker) as well as a zip of <speaker>/wav/ folders, e.g. the
+16 kHz copy of the arctic_a sentences that the cluster runs use (~/datasets/l2arctic_a_16k.zip).
 Usage: python slurm/stage_l2arctic.py <l2arctic_release_vX.zip> <dest>
 """
 
@@ -14,6 +15,8 @@ def extract_wavs(archive, dest):
     n = 0
     for name in archive.namelist():
         path = PurePosixPath(name)
+        if path.name == "suitcase_corpus.zip":  # unscripted speech, not parallel: not used
+            continue
         if path.suffix.lower() == ".zip":
             with zipfile.ZipFile(io.BytesIO(archive.read(name))) as inner:
                 n += extract_wavs(inner, dest)

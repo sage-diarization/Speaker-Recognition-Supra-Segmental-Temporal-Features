@@ -27,7 +27,7 @@ RESULTS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/${ORX_RUN_ID:-$$}"
 mkdir -p "$OUTPUT_DIR"
 trap 'mkdir -p "$RESULTS"; cp -r "$OUTPUT_DIR"/. "$RESULTS"/ 2>/dev/null; echo "outputs in $RESULTS"; rm -rf "$SCRATCH"' EXIT
 
-L2ARCTIC_ARCHIVE="${L2ARCTIC_ARCHIVE:-$HOME/datasets/l2arctic_release_v5.0.zip}"
+L2ARCTIC_ARCHIVE="${L2ARCTIC_ARCHIVE:-$HOME/datasets/l2arctic_a_16k.zip}"
 if [ -f "$L2ARCTIC_ARCHIVE" ]; then
     report '{"phase":"stage"}'
     export L2ARCTIC_ROOT="$SCRATCH/l2_arctic"
