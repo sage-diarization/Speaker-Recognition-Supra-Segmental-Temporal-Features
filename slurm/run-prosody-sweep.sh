@@ -6,8 +6,11 @@
 # Usage: bash slurm/run-prosody-sweep.sh <model: resnet34|w2vbert>
 # The given model is the primary one; ResNet34 is scored on the same signals too. L2-ARCTIC is
 # pooled in when its archive is on the cluster ($L2ARCTIC_ARCHIVE): it is unpacked to /scratch.
+# This experiment runs on ALLSSTAR (PROSODY_CORPUS=allsstar): its prepared 16 kHz utterances
+# (slurm/prepare_allsstar.py) are unpacked from $ALLSSTAR_ARCHIVE to /scratch.
 set -eo pipefail
 export PROSODY_MODEL="$1"
+export PROSODY_CORPUS="${PROSODY_CORPUS:-allsstar}"
 export PROSODY_EXTRA_MODELS="${PROSODY_EXTRA_MODELS:-resnet34}"
 report() { printf '::orx:: %s\n' "$1"; }
 
@@ -41,8 +44,16 @@ RESULTS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/${ORX_RUN_ID:-$$}"
 mkdir -p "$OUTPUT_DIR"
 trap 'mkdir -p "$RESULTS"; cp -r "$OUTPUT_DIR"/. "$RESULTS"/ 2>/dev/null; echo "outputs in $RESULTS"; rm -rf "$SCRATCH"' EXIT
 
+ALLSSTAR_ARCHIVE="${ALLSSTAR_ARCHIVE:-$HOME/datasets/allsstar_16k.zip}"
+if [ "$PROSODY_CORPUS" = allsstar ]; then
+    report '{"phase":"stage"}'
+    export ALLSSTAR_ROOT="$SCRATCH/allsstar_16k"
+    unzip -q "$ALLSSTAR_ARCHIVE" -d "$SCRATCH"
+    [ -f "$ALLSSTAR_ROOT/manifest.csv" ] || { echo "ALLSSTAR staging failed"; exit 1; }
+fi
+
 L2ARCTIC_ARCHIVE="${L2ARCTIC_ARCHIVE:-$HOME/datasets/l2arctic_a_16k.zip}"
-if [ -f "$L2ARCTIC_ARCHIVE" ]; then
+if [ "$PROSODY_CORPUS" = arctic+l2 ] && [ -f "$L2ARCTIC_ARCHIVE" ]; then
     report '{"phase":"stage"}'
     export L2ARCTIC_ROOT="$SCRATCH/l2_arctic"
     $PY slurm/stage_l2arctic.py "$L2ARCTIC_ARCHIVE" "$L2ARCTIC_ROOT"
