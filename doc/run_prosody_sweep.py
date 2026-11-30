@@ -58,14 +58,23 @@ def main():
     namespace["sweep"].to_csv(OUT / "sweep.csv", index=False)
     summary = namespace["summary"]
     summary.to_csv(OUT / "summary.csv", index=False)
+    # Each model's speaker-pair similarity (cosine between enrollment embeddings), for similarity analyses.
+    for name in namespace.get("MODELS", []):
+        enrollment = namespace["SCORERS"][name].enrollment
+        with open(OUT / f"{name}_pair_similarity.csv", "w") as f:
+            f.write("A,B,similarity\n")
+            for a, ea in enrollment.items():
+                for b, eb in enrollment.items():
+                    if a != b:
+                        f.write(f"{a},{b},{float(ea @ eb)}\n")
     model = namespace["MODEL"]
     m = summary[summary.variable == "M"]
     for row in m.itertuples():
-        scorer = "model" if row.scorer == model else row.scorer
-        report(row=f"M_{row.cues}", m={"scorer": scorer, "L": row.L, "M": round(row.mean, 5),
+        report(row=f"M_{row.cues}", m={"scorer": row.scorer, "L": row.L, "M": round(row.mean, 5),
                                       "lo": round(row.lo, 5), "hi": round(row.hi, 5)})
     headline = {}
-    for scorer, key in [(model, "M_model"), ("prosody, all timescales", "M_probe")]:
+    extra = [(name, f"M_{name}") for name in namespace.get("MODELS", [model]) if name != model]
+    for scorer, key in [(model, "M_model"), *extra, ("prosody, all timescales", "M_probe")]:
         for L, suffix in [(0.0, "full"), (0.4, "04"), (0.8, "08")]:
             sel = m[(m.scorer == scorer) & (m.cues == "all") & (m.L == L)]
             headline[f"{key}_{suffix}"] = round(float(sel["mean"].iloc[0]), 5)

@@ -4,8 +4,11 @@
 # to ~/orx-results/<experiment>/<run>. CMU ARCTIC is downloaded once into
 # ~/.cache/datasets/cmu_arctic by the notebook itself.
 # Usage: bash slurm/run-prosody-sweep.sh <model: resnet34|w2vbert>
+# The given model is the primary one; ResNet34 is scored on the same signals too. L2-ARCTIC is
+# pooled in when its archive is on the cluster ($L2ARCTIC_ARCHIVE): it is unpacked to /scratch.
 set -eo pipefail
 export PROSODY_MODEL="$1"
+export PROSODY_EXTRA_MODELS="${PROSODY_EXTRA_MODELS:-resnet34}"
 report() { printf '::orx:: %s\n' "$1"; }
 
 report '{"phase":"install"}'
@@ -23,5 +26,12 @@ export OUTPUT_DIR="$SCRATCH/output"
 RESULTS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/${ORX_RUN_ID:-$$}"
 mkdir -p "$OUTPUT_DIR"
 trap 'mkdir -p "$RESULTS"; cp -r "$OUTPUT_DIR"/. "$RESULTS"/ 2>/dev/null; echo "outputs in $RESULTS"; rm -rf "$SCRATCH"' EXIT
+
+L2ARCTIC_ARCHIVE="${L2ARCTIC_ARCHIVE:-$HOME/datasets/l2arctic_release_v5.0.zip}"
+if [ -f "$L2ARCTIC_ARCHIVE" ]; then
+    report '{"phase":"stage"}'
+    export L2ARCTIC_ROOT="$SCRATCH/l2_arctic"
+    uv run --frozen python slurm/stage_l2arctic.py "$L2ARCTIC_ARCHIVE" "$L2ARCTIC_ROOT"
+fi
 
 PYTHONUNBUFFERED=1 uv run --frozen python doc/run_prosody_sweep.py
