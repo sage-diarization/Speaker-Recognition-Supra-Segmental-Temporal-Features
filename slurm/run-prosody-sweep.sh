@@ -20,14 +20,21 @@ report() { printf '::orx:: %s\n' "$1"; }
 # Each run of this experiment claims the first shard nobody has claimed (mkdir is atomic on the
 # shared home), so concurrent runs with the same command split the sweep. A run that fails gives its
 # shard back; a finished one marks it done.
+# PROSODY_HELP="<shard>:<fwd|rev>" (passed with sbatch --export) instead helps with a claimed shard:
+# it takes the shard's targets in that order, skipping those already saved or taken by another helper.
 CLAIMS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/shards"
 mkdir -p "$CLAIMS"
-for i in $(seq 0 $((PROSODY_SHARDS - 1))); do
-    if mkdir "$CLAIMS/$i" 2>/dev/null; then SHARD=$i; break; fi
-done
-[ -n "$SHARD" ] || { echo "all $PROSODY_SHARDS shards are claimed or done"; exit 1; }
-echo "${ORX_RUN_ID:-$$}" > "$CLAIMS/$SHARD/run"
-trap 'rm -rf "$CLAIMS/$SHARD"' EXIT   # replaced by finish() below once outputs exist
+if [ -n "$PROSODY_HELP" ]; then
+    SHARD="${PROSODY_HELP%%:*}"; export PROSODY_ORDER="${PROSODY_HELP##*:}"
+    CLAIMS="$CLAIMS/helpers"; mkdir -p "$CLAIMS/$SHARD"   # keeps finish() off the real claim
+else
+    for i in $(seq 0 $((PROSODY_SHARDS - 1))); do
+        if mkdir "$CLAIMS/$i" 2>/dev/null; then SHARD=$i; break; fi
+    done
+    [ -n "$SHARD" ] || { echo "all $PROSODY_SHARDS shards are claimed or done"; exit 1; }
+    echo "${ORX_RUN_ID:-$$}" > "$CLAIMS/$SHARD/run"
+    trap 'rm -rf "$CLAIMS/$SHARD"' EXIT   # replaced by finish() below once outputs exist
+fi
 export PROSODY_SHARD="$SHARD/$PROSODY_SHARDS"
 # Finished target speakers are saved here, so a relaunch after a time limit skips them.
 export PROSODY_PARTIAL_DIR="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/partial"
