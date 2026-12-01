@@ -12,7 +12,24 @@ set -eo pipefail
 export PROSODY_MODEL="$1"
 export PROSODY_CORPUS="${PROSODY_CORPUS:-allsstar}"
 export PROSODY_EXTRA_MODELS="${PROSODY_EXTRA_MODELS:-resnet34}"
+# Dense design: 10 donors per target, all 18 long shared sentences, split into PROSODY_SHARDS jobs.
+export PROSODY_N_DONORS="${PROSODY_N_DONORS:-10}" PROSODY_N_SENT="${PROSODY_N_SENT:-18}"
+PROSODY_SHARDS="${PROSODY_SHARDS:-8}"
 report() { printf '::orx:: %s\n' "$1"; }
+
+# Each run of this experiment claims the first shard nobody has claimed (mkdir is atomic on the
+# shared home), so concurrent runs with the same command split the sweep. A run that fails gives its
+# shard back; a finished one marks it done.
+CLAIMS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/shards"
+mkdir -p "$CLAIMS"
+for i in $(seq 0 $((PROSODY_SHARDS - 1))); do
+    if mkdir "$CLAIMS/$i" 2>/dev/null; then SHARD=$i; break; fi
+done
+[ -n "$SHARD" ] || { echo "all $PROSODY_SHARDS shards are claimed or done"; exit 1; }
+echo "${ORX_RUN_ID:-$$}" > "$CLAIMS/$SHARD/run"
+trap 'rm -rf "$CLAIMS/$SHARD"' EXIT   # replaced by finish() below once outputs exist
+export PROSODY_SHARD="$SHARD/$PROSODY_SHARDS"
+echo "shard $PROSODY_SHARD"
 
 report '{"phase":"install"}'
 # orx starts this script in a non-login shell, where Lmod is not initialized yet.
@@ -42,7 +59,12 @@ SCRATCH="/scratch/${SLURM_JOB_ID:-$$}"
 export OUTPUT_DIR="$SCRATCH/output"
 RESULTS="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/${ORX_RUN_ID:-$$}"
 mkdir -p "$OUTPUT_DIR"
-trap 'mkdir -p "$RESULTS"; cp -r "$OUTPUT_DIR"/. "$RESULTS"/ 2>/dev/null; echo "outputs in $RESULTS"; rm -rf "$SCRATCH"' EXIT
+finish() {
+    status=$?
+    mkdir -p "$RESULTS"; cp -r "$OUTPUT_DIR"/. "$RESULTS"/ 2>/dev/null; echo "outputs in $RESULTS"; rm -rf "$SCRATCH"
+    if [ "$status" -eq 0 ]; then echo "$RESULTS" > "$CLAIMS/$SHARD/done"; else rm -rf "$CLAIMS/$SHARD"; fi
+}
+trap finish EXIT
 
 ALLSSTAR_ARCHIVE="${ALLSSTAR_ARCHIVE:-$HOME/datasets/allsstar_16k.zip}"
 if [ "$PROSODY_CORPUS" = allsstar ]; then
