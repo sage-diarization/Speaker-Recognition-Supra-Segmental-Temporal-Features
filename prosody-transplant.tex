@@ -1,0 +1,709 @@
+\documentclass[10pt,conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+\input{figs/numbers.tex}
+\newcommand{\doi}[1]{\href{https://doi.org/#1}{doi:#1}}
+
+\title{Do Speaker Verification Models Listen to Prosody?\\
+\large A Donor-Direction Test Based on Timescale-Resolved Prosody Transplantation}
+\author{\IEEEauthorblockN{Marco Betschart}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Speaker verification systems decide whether two recordings come from the same person, and modern
+neural systems do so with error rates well below one percent. Whether they achieve this by
+listening to \emph{how} a person speaks over time---intonation, rhythm, loudness---or only to the
+short-term timbre of the voice is not known, and it matters both for understanding these systems
+and for knowing what information is still left unused. Previous tests manipulate the input (e.g.\
+by shuffling it) and read a performance drop as evidence of reliance on temporal structure, but
+such manipulations also produce unnatural input, so a drop cannot be attributed to missing
+information. We propose a \emph{donor-direction test}: the prosody of a donor speaker, restricted
+to modulations slower than a cutoff $L$, is transplanted onto a target speaker's utterance of the
+same sentence, and we measure whether the frozen model's embedding moves \emph{towards the donor}
+rather than merely away from the target; prosody-only probes with known timescales serve as
+positive and negative controls. On CMU ARCTIC, transplantation changes the target score of
+ResNet34 and of the self-supervised w2v-BERT~2.0 model by up to \RNAlldAfull{} and
+\WBAlldAfull{} cosine, but moves them towards the donor by at most \RNAllMone{}, an effect
+whose 95\% intervals include zero at nearly every cutoff, whereas a prosody probe moves towards the
+donor by \PAAllMfull{} and loses this effect between 0.8 and 1.6\,s as designed. A replication with
+34 speakers, adding 24 non-native speakers of L2-ARCTIC, resolves a small donor effect of about
+\PoWBAllMfull{} when modulations faster than 0.4\,s are transplanted---partly matched by leaked
+global statistics---and none from $L=0.4$\,s on. Scaling the test to 131 talkers of the ALLSSTAR
+corpus with spontaneous enrollment (330,120 transplants) sharpens the timescale answer: after
+removing the effect of donor--target similarity, both models react only while modulations faster
+than 0.4\,s are transplanted (\AlWBAllMxfour{} \AlWBAllCIxfour{} for w2v-BERT at $L=0.4$\,s), while
+from $L=0.8$\,s on any effect is below about $+0.002$ even though a slow-prosody probe still
+follows the donor there (\AlPSAllMeight); an exact similarity analysis finds no sign that prosody
+is used to separate similar voices. Within the limits of read-speech studies, both
+state-of-the-art models are disturbed by supra-segmental prosody but do not measurably use it to
+identify speakers, which supports earlier findings for older architectures and identifies prosody
+as information that current systems leave on the table.
+\end{abstract}
+
+\section{Introduction}
+
+\subsection{Motivation}
+People recognise familiar voices not only by their sound, but also by the way someone speaks: a
+characteristic melody, a typical rhythm, a habit of stressing certain words. Phoneticians call
+these properties \emph{supra-segmental} because they span several speech sounds (segments), from a
+syllable of about a fifth of a second to whole phrases of several seconds. Automatic speaker
+verification---deciding whether two recordings are from the same speaker---is today performed by
+deep neural networks that map a recording to a fixed-length vector (an \emph{embedding}) and compare
+embeddings by cosine similarity. These networks reach equal error rates (EER) well below 1\% on
+celebrity interviews~\cite{li2025w2vbert}, and the newest ones are built on self-supervised
+speech encoders whose self-attention can in principle relate every part of an utterance to every
+other part.
+
+It is tempting to assume that such powerful models exploit the speaking style as well as the voice
+timbre. Early prosodic systems showed that intonation and energy dynamics carry speaker
+information that complements spectral features~\cite{adami2003,shriberg2005,reynolds2003}, and
+deep models have been credited with capturing prosody without this having been tested.
+Neururer et~al.~\cite{neururer2023} found that CNN-, RNN- and ResNet-based speaker recognisers do \emph{not} learn
+supra-segmental temporal (SST) features, but their test predates the current generation of
+self-supervised models and, like all tests that destroy temporal structure, cannot separate a loss
+of information from a confusion caused by unnatural input. Knowing whether current systems use
+prosody matters for three reasons: it explains what these opaque models rely on, it tells
+researchers whether prosody is a still-unused source of accuracy, and it tells practitioners which
+cues an attacker or an anonymisation system would have to imitate or remove.
+
+\subsection{Problem statement}
+We ask two research questions about frozen, state-of-the-art speaker verification models:
+\begin{description}
+  \item[RQ1] Do they exploit supra-segmental prosodic information---the temporal course of
+  fundamental frequency (F0), speaking rhythm and energy---to identify speakers?
+  \item[RQ2] If so, up to which timescale $L$, i.e.\ how slow a prosodic modulation can be and still
+  contribute to the identity decision?
+\end{description}
+The test should not require retraining the models, should be easy to understand, and should
+distinguish the \emph{use} of prosodic information from a mere \emph{sensitivity} to manipulated input.
+
+\subsection{Own contributions}
+\begin{itemize}
+  \item A \emph{donor-direction} criterion: instead of how much a manipulation degrades
+  verification, we measure whether the embedding moves towards the specific speaker whose prosody
+  was inserted. Generic effects of unnatural input cancel in this contrast by construction.
+  \item \emph{Timescale-resolved prosody transplantation}: donor F0, rhythm and energy are
+  transplanted only above a cutoff timescale $L$ onto natural speech of the target via dynamic time
+  warping (DTW) and Praat PSOLA resynthesis, while the target keeps its own global pitch register,
+  speaking rate and loudness. Sweeping $L$ answers RQ2.
+  \item \emph{Calibrating controls}: prosody-only probes whose timescales are known by construction
+  show that the test detects prosody use where it exists and recover the probes' timescales, and a
+  global-statistics probe shows that the transplant leaks no global speaker statistics.
+  \item A proof of concept on two frozen models (WeSpeaker ResNet34 and w2v-BERT~2.0), released as
+  an interactive notebook and a script that runs the same sweep on a GPU cluster, a replication
+  with 34 speakers including 24 non-native ones, and a dense run on 131 ALLSSTAR talkers
+  (10 donors $\times$ 18 sentences per target, spontaneous enrollment).
+  \item A test of the hypothesis that prosody acts only as a \emph{tie-breaker} between similar
+  voices, with an exact correction for a similarity term that the index $M$ otherwise contains.
+\end{itemize}
+
+\subsection{Organisation}
+Section~\ref{sec:foundations} introduces the necessary background and related work.
+Section~\ref{sec:method} describes the donor-direction test. Section~\ref{sec:experiments} reports
+the experimental setup, the results and their limitations, and Section~\ref{sec:conclusions}
+concludes and outlines future work.
+
+\section{Foundations}\label{sec:foundations}
+
+\subsection{Speaker verification with neural embeddings}
+A speaker verification system maps an utterance $x$ to an embedding $e(x)\in\mathbb{R}^d$. A
+speaker is \emph{enrolled} with the (normalised) mean embedding $\bar e_s$ of a few of their
+recordings, and a test utterance is scored by the cosine similarity $\cos(e(x),\bar e_s)$; a
+threshold on the score yields the decision, and the EER is the error rate at which false accepts
+and false rejects are equally frequent. Since x-vectors~\cite{snyder2018}, embeddings are produced
+by a network that computes frame-level features and an order-invariant pooling layer (mean and
+standard deviation over time) followed by a projection. Consequently, any sensitivity to the
+temporal order of the input must arise \emph{before} pooling, within the receptive field of the
+frame-level network. We study two models of different type:
+\begin{itemize}
+  \item \textbf{ResNet34} from the WeSpeaker toolkit~\cite{wang2023wespeaker}: a residual
+  CNN~\cite{he2016} over 80-dimensional log-mel filterbanks, with statistics pooling, trained on
+  VoxCeleb2~\cite{chung2018}. Its receptive field in time is limited by its convolutions.
+  \item \textbf{w2v-BERT~2.0 SV}~\cite{li2025w2vbert}: the self-supervised w2v-BERT~2.0 encoder
+  (a 24-layer Conformer, about 600\,M parameters) fine-tuned on VoxCeleb2 with a multi-layer
+  adapter head and attentive statistics pooling. Self-attention gives it a receptive field that
+  spans the whole utterance. The authors report 0.23\% and 0.81\% EER on VoxCeleb1-O and -H for
+  the checkpoint we use.
+\end{itemize}
+
+\subsection{Segmental and supra-segmental information}
+Speech can be described at several timescales. \emph{Segmental} information concerns individual
+phones (typically 50--100\,ms) and the short-term spectrum that encodes them and the speaker's vocal
+tract (timbre). \emph{Supra-segmental} or prosodic information spans syllables
+($\approx$200--250\,ms), words and intonation phrases (up to several seconds) and is carried mainly
+by three acoustic correlates: the F0 contour (intonation), the durations of units (rhythm, tempo)
+and the energy contour (loudness, stress). A speaker's prosody has \emph{global} statistics (mean
+pitch, pitch range, average speaking rate) and a \emph{temporal course}. Global statistics can be
+picked up by any order-invariant pooling of frame-level features; only the temporal course
+constitutes genuinely supra-segmental \emph{temporal} information, and it is the subject of this work.
+
+\subsection{Signal-processing tools}
+\textbf{Pitch tracking} uses Praat's autocorrelation method~\cite{boersma2001}, accessed from
+Python through Parselmouth~\cite{jadoul2018}. \textbf{PSOLA} (pitch-synchronous overlap-add)
+resynthesis~\cite{moulines1990} modifies the F0 and the local duration of speech by re-spacing and
+duplicating or dropping pitch-synchronous waveform periods; because the spectral envelope of each
+period is kept, timbre and phones stay those of the original speaker. Praat exposes it through a
+\emph{PitchTier} (target F0 over time) and a \emph{DurationTier} (local time-stretch factor over
+time). \textbf{Dynamic time warping}~\cite{sakoe1978} finds the monotonic alignment between two
+sequences (here, the MFCC frames of two speakers reading the same sentence) that minimises the
+accumulated frame distance.
+
+\subsection{Related work}
+\paragraph{Prosody in classical speaker recognition.} Adami et~al.~\cite{adami2003} modelled the dynamics of F0
+and energy trajectories with bigram models and with DTW templates of word-level F0 contours and
+reached 3.7\% EER on Switchboard~I, a 77\% relative improvement over short-term pitch and energy
+features. Shriberg et~al.~\cite{shriberg2005} modelled syllable-level prosodic feature sequences, and the SuperSID
+project~\cite{reynolds2003} combined prosodic dynamics, pitch and duration features with
+pronunciation and conversational features, showing that such high-level information complements
+cepstral systems. These works establish that supra-segmental prosody \emph{carries} speaker
+information; they do not tell whether today's end-to-end models extract it.
+
+\paragraph{Do deep models learn supra-segmental features?} Neururer et~al.~\cite{neururer2023} compared speaker
+recognition performance of CNN, RNN and ResNet models on original spectrogram segments with
+performance on segments whose frames had been randomly shuffled, which removes all temporal
+structure while keeping all frame-level information. On the clean TIMIT corpus, models trained and
+tested on shuffled segments performed about as well as on original ones; only on the acoustically
+harder VoxCeleb data and on timbre-equalised (noise-vocoded or resynthesised) TIMIT did the
+original frame order help. They conclude that such models, ``when trained on clean data, simply
+ignore any useful supra-segmental temporal cues''~\cite{neururer2023}. Their test needs models
+(re)trained on the manipulated input and gives a yes/no answer for one timescale, and it was not
+applied to self-supervised transformer models. Topbas et~al.~\cite{topbas2026} tested six frozen verification
+models (convolutional, transformer and conformer) under temporal degradations of the waveform
+(periodicity only, plus envelope, plus fine structure) and found that filterbank-input models
+degrade less than waveform-input ones, and that restoring temporal fine structure recovers far more
+accuracy than restoring the envelope. Their degradations operate within frames, on the signal's
+fine temporal structure, not on supra-segmental prosody.
+
+\paragraph{Prosody and speaker identity in generation.} Work on speaker anonymisation notes that
+``acoustic correlates of prosody, such as average pitch and speaking rate, carry information about
+the speaker'' and transfers speaker-disentangled prosody between voices~\cite{everson2026}.
+Prosody transfer is thus an established operation, but it has not been used to probe what a
+verification model attends to.
+
+\paragraph{Timescale-resolved manipulations.} In perception research, locally time-reversed speech
+reverses the signal within windows of a given length and shows at which window length
+intelligibility collapses~\cite{saberi1999}; sweeping a window length is therefore a known way to
+locate the timescale a listener relies on.
+
+\paragraph{Gap.} Destruction-based tests (shuffling, reversal, degradation) all share one
+weakness: the manipulated input is unnatural, so a performance drop can stem from the input being
+out of distribution rather than from the absence of the destroyed information. None of the above
+gives a timescale for the use of prosody by current self-supervised verification models. We
+therefore keep the input natural speech, change only \emph{whose} prosody it carries, and read the
+answer from the \emph{direction} in which the embedding moves.
+
+\section{The donor-direction test}\label{sec:method}
+
+\subsection{Idea and index}
+Let target speaker $A$ and donor speaker $B$ read the same sentence. From $A$'s utterance we
+create two signals that pass through exactly the same analysis and resynthesis:
+\begin{itemize}
+  \item $x_0$: nothing is changed (identity resynthesis);
+  \item $x'$: $A$'s utterance carries $B$'s prosody slower than a cutoff $L$.
+\end{itemize}
+For every enrolled speaker $s$ we compute the score change
+$\Delta(s)=\cos(e(x'),\bar e_s)-\cos(e(x_0),\bar e_s)$ and define the donor-direction index
+\begin{equation}\label{eq:m}
+  M \;=\; \Delta(B) \;-\; \frac{1}{|\mathcal C|}\sum_{C\in\mathcal C}\Delta(C),
+\end{equation}
+where $\mathcal C$ are the same-gender speakers that are neither $A$ nor $B$. The enrollment
+embeddings are built from sentences that are never transplanted.
+
+The rationale is the following. An unnatural input can lower $\Delta(A)$ and shift scores to all
+other speakers in some generic way, but it has no reason to favour the one speaker whose prosody
+was inserted; since $x'$ is the same signal for all comparisons, such generic effects cancel in
+$M$. Conversely, a model that reads identity from the temporal course of prosody must move $e(x')$
+towards $B$, giving $M>0$. $\Delta(A)<0$ alone shows only that the model is \emph{sensitive} to the
+manipulation.
+
+\subsection{Splitting prosody by timescale}
+All contours are sampled every 10\,ms. A zero-phase Gaussian low-pass $\mathrm{LP}_L$ whose
+half-power cutoff is at the modulation frequency $1/L$ (standard deviation
+$\sigma=\sqrt{\ln 2}/(2\pi)\,L$) splits a contour $c$ into a slow part $\mathrm{LP}_L(c)$ and a fast
+part $c-\mathrm{LP}_L(c)$. With $g(t)$ the DTW alignment of $A$'s frames to $B$'s, the transplanted
+contour is
+\begin{equation}\label{eq:transplant}
+  c_{\text{new}} = \bigl(c_A - \mathrm{LP}_L(c_A)\bigr) + \mathrm{LP}_L(c_B\circ g),
+\end{equation}
+i.e.\ $A$ keeps its fast (segmental) part and receives $B$'s slow part. $L=0$ transplants the
+entire contour, while $L\to\infty$ transplants nothing but the mean.
+
+\subsection{The three prosodic cues}
+\begin{itemize}
+  \item \textbf{F0.} $c$ is the log-F0 contour (interpolated through unvoiced frames). After
+  Eq.~\eqref{eq:transplant} it is rescaled to $A$'s mean and standard deviation over voiced frames,
+  so that pitch register and range stay $A$'s. It is imposed through a PitchTier at $A$'s voiced
+  frames.
+  \item \textbf{Rhythm.} $\log g'(t)$ is $B$'s local tempo relative to $A$. Its slow part
+  $\mathrm{LP}_L(\log g')$, normalised to a mean duration factor of 1 (so the total duration and
+  speaking rate stay $A$'s), is imposed as a DurationTier. Because a DTW path only has slopes 0, 1
+  and $\infty$, $g$ is first smoothed over about 40\,ms, below every swept $L$.
+  \item \textbf{Energy.} The slow part of $B$'s frame energy minus that of $A$ (in dB, mean
+  removed) is applied as a slowly varying gain before resynthesis.
+\end{itemize}
+Figure~\ref{fig:example} shows one transplant. Keeping $A$'s global statistics is what makes the
+test specific to the \emph{temporal course} of prosody: a model that only used mean pitch or
+speaking rate would see no change.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/transplant_example.pdf}
+  \caption{\textbf{A transplant keeps the target's voice and register but follows the donor's
+  melody and timing.} Target \texttt{bdl}, donor \texttt{rms}, sentence \texttt{arctic\_a0016},
+  cutoff $L=0.4$\,s. (a)~F0 of the target, of the donor aligned to the target's time axis by DTW,
+  and of the transplanted signal (rescaled to the target's log-F0 mean and standard deviation).
+  (b)~Donor-to-target local tempo from DTW and the duration factor applied by PSOLA after low-pass
+  filtering and normalisation to a mean of 1.}
+  \label{fig:example}
+\end{figure*}
+
+\subsection{Controls: prosody probes with known timescales}
+A null result (no movement towards the donor) is only informative if the test is able to detect a
+scorer that does use prosody. We therefore score every signal also with four probes that use
+prosody by construction. Each re-analyses the audio, z-normalises the log-F0 and energy contours
+per utterance, splits them into six modulation bands (50--100\,ms, 0.1--0.2\,s, \dots,
+1.6--3.2\,s; differences of $\mathrm{LP}$ filters) and uses the log RMS of each band as a feature.
+A linear discriminant analysis is trained on 150 enrollment sentences per speaker, and a signal is
+scored by its cosine to each speaker's centroid in the discriminant space.
+\begin{itemize}
+  \item \textbf{all timescales} (all bands): the main positive control, expected $M>0$;
+  \item \textbf{fast} (bands up to 0.4\,s) and \textbf{slow} (bands from 0.8\,s): calibrate the
+  timescale read-out, expected to lose $M$ around $L\approx0.4$\,s and $L\approx1$--$2$\,s;
+  \item \textbf{global statistics} (mean and standard deviation of log-F0, mean energy, voiced
+  fraction): negative control, expected $M\approx0$ because the transplant keeps these.
+\end{itemize}
+
+\subsection{Why this design}
+The test needs no retraining: models are queried as black boxes. It replaces ``is the input
+destroyed?'' with ``whose prosody does the input carry?'', so the manipulated input stays natural
+speech of the target, and the comparison between donor and non-donors cancels generic out-of-
+distribution effects. Its answer is graded (the size of $M$) and timescale-resolved (the $L$ at
+which $M$ vanishes). The price is the need for a parallel corpus in which speakers read the same
+sentences, and a restriction to the three prosodic cues that PSOLA can transplant.
+
+\section{Experiments and results}\label{sec:experiments}
+
+\subsection{Setup}
+We run three experiments: the main sweep on CMU ARCTIC (Sections~\ref{sec:sanity}--\ref{sec:main}),
+a replication that pools it with L2-ARCTIC (Section~\ref{sec:pooled}), and a dense run on 131
+ALLSSTAR talkers (Section~\ref{sec:allsstar}); Section~\ref{sec:tiebreak} tests tie-breaker use on
+both larger runs.
+\paragraph{Corpus.} We use ten speakers of CMU ARCTIC~\cite{kominek2004} (16\,kHz read English;
+five male: \texttt{bdl, rms, jmk, awb, ksp}; five female: \texttt{slt, clb, axb, ljm, eey}), all of
+whom read the sentences \texttt{arctic\_a0001}--\texttt{a0593}. Leading and trailing silence is
+trimmed. Sentences \texttt{a0001}--\texttt{a0300} are candidates for transplantation; of these we
+keep the 57 that last at least 3\,s for every speaker. Enrollment uses \texttt{a0301}--\texttt{a0310}
+for the models and \texttt{a0301}--\texttt{a0450} for training the probes.
+\paragraph{Trials.} Every ordered same-gender pair $(A,B)$ (40 pairs) is combined with three randomly
+drawn sentences (fixed seed), two cue sets (all three cues; F0 only) and seven cutoffs
+$L$ of 0 (full transplant), 0.1, 0.2, 0.4, 0.8, 1.6 and 3.2\,s, giving 1\,680 transplanted signals per model, each
+scored by the model and the four probes. We report the mean of $M$ over the 120 trials per point
+with 95\% bootstrap intervals over trials.
+\paragraph{Compute.} The ResNet34 sweep ran on a CPU workstation, the w2v-BERT sweep on one NVIDIA
+H100 NVL of a Slurm cluster (19\,min including environment set-up and data download), the pooled
+replication on one NVIDIA V100 (53\,min), and the ALLSSTAR run as eight shard jobs on V100 GPUs (about
+7.5\,h each, run in parallel). The code is a
+notebook that also offers an interactive explorer for single transplants with audio playback, and a
+script that runs the same cells headless.
+
+\subsection{Resynthesis does not break the models}\label{sec:sanity}
+Table~\ref{tab:sanity} compares 10-way identification on 50 original test utterances with the same
+utterances after identity resynthesis ($x_0$). Both models identify every utterance correctly in
+both conditions and the mean target score drops by only about 0.02, so PSOLA resynthesis by itself does
+not move the input far from what the models handle.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Identity resynthesis leaves the models intact.} 10-way identification of 50 test
+  utterances (5 per speaker) and mean cosine to the true speaker (target) and to the other nine
+  (non-target).}
+  \label{tab:sanity}
+  \small
+  \begin{tabular}{llccc}
+    \toprule
+    model & input & acc. & target & non-target \\
+    \midrule
+    ResNet34 & original & \RNOrigAcc & \RNOrigTgt & \RNOrigNon \\
+             & $x_0$ (resynth.) & \RNResynAcc & \RNResynTgt & \RNResynNon \\
+    w2v-BERT 2.0 & original & \WBOrigAcc & \WBOrigTgt & \WBOrigNon \\
+                 & $x_0$ (resynth.) & \WBResynAcc & \WBResynTgt & \WBResynNon \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{The controls validate the test}
+The probes identify the speakers above chance (0.10) but far from perfectly: on original test
+sentences the all-timescales probe reaches \PAAccOrig, the fast probe \PFAccOrig, the slow probe
+\PSAccOrig{} and the global-statistics probe \PGAccOrig{} accuracy. Despite being weak identifiers,
+the prosody probes move clearly towards the donor (Figure~\ref{fig:sweep}b): the all-timescales
+probe has $M=\PAAllMfull$ for the full transplant, \PAAllMfour{} at $L=0.4$\,s and \PAAllMeight{}
+at $L=0.8$\,s, with intervals clear of zero, and approaches zero at $L=1.6$\,s (\PAAllMsixteen).
+The global-statistics probe stays at $M\le\PGAllMtwo$ throughout, confirming that the transplant
+does not leak global statistics. The slow probe loses its effect between $L=0.8$\,s
+(\PSAllMeight) and $L=1.6$\,s (\PSAllMsixteen), as designed. The fast probe declines more slowly
+than designed (\PFAllMfour{} at 0.4\,s, \PFAllMeight{} at 0.8\,s); we attribute this to the per-utterance
+normalisation and to slow rhythm changes, which both alter fast-band energy. The timescale
+read-out is therefore accurate to about a factor of two, not better.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/prosody_sweep.pdf}
+  \caption{\textbf{Both speaker models stay near zero while prosody probes move towards the
+  donor.} Donor-direction index $M$ (Eq.~\ref{eq:m}) against the cutoff $L$; only the donor's
+  prosody slower than $L$ is transplanted (``full'': $L=0$). Top: F0, rhythm and energy
+  transplanted; bottom: F0 only. (a,~c)~ResNet34 and w2v-BERT~2.0; (b,~d)~prosody probes (positive
+  controls) and the global-statistics probe (negative control). Mean over 120 trials (40
+  same-gender pairs $\times$ 3 sentences); bands are 95\% bootstrap intervals over trials. Note the
+  different $y$-ranges of the left and right columns.}
+  \label{fig:sweep}
+\end{figure*}
+
+\subsection{Main result: no measurable use of supra-segmental prosody}\label{sec:main}
+Table~\ref{tab:main} and Figure~\ref{fig:sweep}a,c show the two speaker models. Both are clearly
+\emph{sensitive} to the transplant: with all three cues transplanted, the target score changes by
+\RNAlldAfull{} (ResNet34) and \WBAlldAfull{} (w2v-BERT) for the full transplant, and still by
+\RNAlldAfour{} and \WBAlldAfour{} at $L=0.4$\,s. But neither model moves towards the donor in a
+way that exceeds the trial-to-trial variation:
+\begin{itemize}
+  \item \textbf{ResNet34}: $M$ between \RNAllMeight{} and \RNAllMone{} for $L\le0.8$\,s
+  (e.g.\ \RNAllMfour{} \RNAllCIfour{} at $L=0.4$\,s) and below 0.003 beyond; every interval
+  includes zero.
+  \item \textbf{w2v-BERT 2.0}: $M$ between \WBAllMfour{} and \WBAllMone{} for $L\le0.8$\,s and
+  about zero beyond; the interval excludes zero only at $L=0.8$\,s \WBAllCIeight, which we do not
+  interpret as an effect given 14 uncorrected intervals per model.
+  \item \textbf{F0 only}: both models give $M$ indistinguishable from zero at every cutoff
+  (e.g.\ w2v-BERT \WBFzeroMfull{} for the full transplant).
+\end{itemize}
+Relative to its own sensitivity the difference is stark: for both models, $M$ is at most about a
+sixth of the target-score drop at any cutoff, whereas for the all-timescales probe it is about as
+large as the drop ($M=\PAAllMfull$ against $\Delta(A)=\PAAlldAfull$ for the full transplant). The self-supervised model, whose self-attention can span the whole utterance, behaves
+like the convolutional one.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Transplanting a donor's prosody disturbs the speaker models but barely moves
+  them towards the donor.} Target-score change $\Delta(A)$ and donor-direction index $M$ with 95\%
+  bootstrap intervals over 120 trials, for all three cues and for F0 only. The prosody probe (last
+  block) is the positive control. Cosine scores are not comparable in magnitude between the
+  models and the probe.}
+  \label{tab:main}
+  \small
+  \begin{tabular}{llrrlrl}
+    \toprule
+    & & \multicolumn{3}{c}{all cues} & \multicolumn{2}{c}{F0 only} \\
+    \cmidrule(lr){3-5}\cmidrule(lr){6-7}
+    scorer & $L$ (s) & $\Delta(A)$ & $M$ & 95\% CI & $M$ & 95\% CI \\
+    \midrule
+    \MainTableRows
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Replication with 34 speakers}\label{sec:pooled}
+\paragraph{Setup.} L2-ARCTIC~\cite{zhao2018} contains 24 non-native speakers of English (first
+languages Arabic, Mandarin, Hindi, Korean, Spanish and Vietnamese; two male and two female each)
+reading the same ARCTIC prompts. We resample it to 16\,kHz and pool it with the ten CMU ARCTIC
+speakers: 34 speakers, 17 per sex. Test sentences are the 48 of \texttt{a0001}--\texttt{a0300} that
+every speaker recorded and that last at least 3\,s; enrollment again uses the first 10 (models) and
+150 (probes) recorded sentences of \texttt{a0301}--\texttt{a0593}. Each target receives four
+randomly drawn same-sex donors (fixed seed), with three sentences, both cue sets and the seven
+cutoffs: 5\,712 transplants, 408 trials per point, each scored by both models and the four probes in
+one run, which also stores the score change towards every enrolled speaker. It ran in 53\,min on one
+NVIDIA V100. Identity resynthesis again leaves 34-way identification at \PoRNResynAcc{} (ResNet34) and
+\PoWBResynAcc{} (w2v-BERT), with target scores \PoRNOrigTgt{}$\to$\PoRNResynTgt{} and
+\PoWBOrigTgt{}$\to$\PoWBResynTgt.
+
+\paragraph{Results.} Figure~\ref{fig:pooled} compares the two corpora and Table~\ref{tab:pooled}
+gives the pooled values. With 3.4 times as many trials, a small donor effect is now resolved for
+transplants that include fast modulations: $M=\PoRNAllMfull$ \PoRNAllCIfull{} for ResNet34 and
+\PoWBAllMfull{} \PoWBAllCIfull{} for w2v-BERT for the full transplant, still above zero at
+$L=0.2$\,s (\PoRNAllMtwo, \PoWBAllMtwo). From $L=0.4$\,s on both models are at zero: \PoRNAllMfour{}
+\PoRNAllCIfour{} and \PoWBAllMfour{} \PoWBAllCIfour{} at 0.4\,s, \PoWBAllMeight{} for w2v-BERT at
+0.8\,s. The target-score change is about ten times larger (\PoWBAlldAfull{} for w2v-BERT). With F0
+alone, $M$ is \PoRNFzeroMfull{} and \PoWBFzeroMfull{} for the full transplant and zero from
+$L=0.2$\,s.
+
+The controls qualify the small short-scale effect. The negative-control probe, which sees only
+global statistics, also moves towards the donor for $L\le0.2$\,s (\PoPGAllMfull{} \PoPGAllCIfull{}
+for the full transplant) and returns to zero from 0.4\,s on: the fast part of the transplant shifts
+some global statistics (e.g.\ voiced fraction and energy distribution) that moment matching does not
+restore. The positive-control probe still follows the donor clearly (\PoPAAllMfull{} for the full
+transplant, \PoPAAllMeight{} at 0.8\,s). The slow probe now keeps a clear effect even at
+$L=1.6$\,s (\PoPSAllMsixteen) and 3.2\,s (\PoPSAllMthirtytwo{} \PoPSAllCIthirtytwo), presumably
+because the longer L2-ARCTIC utterances carry more slow structure; in this replication the test
+would therefore have detected use of prosody at timescales of several seconds.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/pooled_vs_arctic.pdf}
+  \caption{\textbf{With 34 speakers, the models' small donor effect is confined to cutoffs below
+  0.4\,s.} Donor-direction index $M$ for (a)~ResNet34 and (b)~w2v-BERT~2.0, all three cues
+  transplanted. Blue: CMU ARCTIC only (10 speakers, 120 trials per point); orange: pooled with
+  L2-ARCTIC (34 speakers, 408 trials per point); bands are 95\% bootstrap intervals over trials.
+  Dashed: the global-statistics probe in the pooled run (its own cosine scale), whose rise at short
+  cutoffs marks leaked global statistics.}
+  \label{fig:pooled}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Pooled corpus (34 speakers): donor effects vanish from $L=0.4$\,s.}
+  Target-score change $\Delta(A)$ and donor-direction index $M$ with 95\% bootstrap intervals over
+  408 trials. The global-statistics probe (last block) shows how much global statistics leak at
+  each cutoff.}
+  \label{tab:pooled}
+  \small
+  \begin{tabular}{llrrlrl}
+    \toprule
+    & & \multicolumn{3}{c}{all cues} & \multicolumn{2}{c}{F0 only} \\
+    \cmidrule(lr){3-5}\cmidrule(lr){6-7}
+    scorer & $L$ (s) & $\Delta(A)$ & $M$ & 95\% CI & $M$ & 95\% CI \\
+    \midrule
+    \PooledTableRows
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Scaling to 131 talkers: ALLSSTAR}\label{sec:allsstar}
+\paragraph{Setup.} ALLSSTAR~\cite{bradlownd} is a large corpus of scripted and spontaneous English
+speech of talkers from many first-language backgrounds, distributed through TalkBank's SpeechBox.
+We use 131 of its talkers (mostly non-native English), resampled to 16\,kHz. The transplants use the
+18 sentences of the two shared read passages (DHR, LPP) that every talker recorded and that last at
+least 3\,s; in contrast to the ARCTIC runs, the models enroll on each talker's own \emph{spontaneous}
+speech (the picture descriptions ST1/ST2, cut into 5--8\,s chunks, 10 per talker) and the probes
+train on the 150 shared HINT sentences (HT1/HT2). Every target receives 10 randomly drawn same-sex
+donors (fixed seed), giving 10 donors $\times$ 18 sentences $\times$ 2 cue sets $\times$ 7 cutoffs
+$=$ 2\,520 transplants per target and 330\,120 in total, each scored by both models and the four
+probes, with the score change towards every enrolled speaker stored for the exact correction.
+Identity resynthesis leaves 131-way identification on 655 test utterances at \AlRNResynAcc{}
+(ResNet34) and \AlWBResynAcc{} (w2v-BERT), with target scores \AlRNOrigTgt{}$\to$\AlRNResynTgt{} and
+\AlWBOrigTgt{}$\to$\AlWBResynTgt. The probes identify above chance (0.01): \AlPAAccOrig{} (all
+timescales), \AlPFAccOrig{} (fast), \AlPSAccOrig{} (slow) and \AlPGAccOrig{} (global statistics).
+
+\paragraph{Results.} Figure~\ref{fig:allsstar} and Table~\ref{tab:allsstar} show the sweep. With all
+three cues, both models move towards the donor for transplants that include fast modulations:
+$M=\AlRNAllMfull{}$ \AlRNAllCIfull{} (ResNet34) and \AlWBAllMfull{} \AlWBAllCIfull{} (w2v-BERT) for
+the full transplant, still clear of zero at $L=0.4$\,s (\AlRNAllMfour{}, \AlWBAllMfour{}), while the
+target score drops by \AlRNAlldAfull{} and \AlWBAlldAfull{}---about twenty times more. After the
+exact similarity correction, the $L=0.4$\,s effect survives in both models (\AlRNAllMxfour{}
+\AlRNAllCIxfour{}; \AlWBAllMxfour{} \AlWBAllCIxfour), but from $L=0.8$\,s on the corrected $M$ is
+indistinguishable from zero (\AlRNAllMxeight{} \AlRNAllCIxeight{}; \AlWBAllMxeight{}
+\AlWBAllCIxeight), with interval upper bounds below $+0.002$, a fifth of the full-transplant
+effect. With F0 alone the corrected $M$ is already zero at $L=0.4$\,s (\AlWBFzeroMxfour{}
+\AlWBFzeroCIxfour{}).
+
+The controls show that the transplant still carries slow prosody which the models do not follow:
+the slow probe keeps $M=\AlPSAllMeight{}$ at $L=0.8$\,s and \AlPSAllMsixteen{} at 1.6\,s (zero only
+at 3.2\,s, \AlPSAllMthirtytwo), and the fast probe still reads \AlPFAllMfour{} at $L=0.4$\,s, so the
+soft Gaussian cutoff lets syllable-rate structure through and the models' 0.4\,s effect most likely
+reflects that rather than supra-segmental prosody. The global-statistics probe marks the leak floor:
+at most \AlPGAllMfull{} for all cues and about \AlPGFzeroMfull{} for F0 only, roughly constant down
+to \AlPGAllMthirtytwo{} and \AlPGFzeroMthirtytwo{} at 3.2\,s; the models' corrected 0.4\,s effect
+is of the same order as this floor for all cues and vanishes for F0 only. Intervals in this run come
+from a crossed bootstrap that resamples whole target speakers and whole sentences together
+(2\,000 resamples), so they account for both sources of variation at once.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/allsstar_sweep.pdf}
+  \caption{\textbf{On 131 ALLSSTAR talkers, both models follow the donor only up to a 0.4\,s
+  cutoff.} Donor-direction index $M$ against cutoff $L$ on ALLSSTAR. Solid: $M$; dashed:
+  similarity-corrected $M_{\mathrm{exact}}$; bands: 95\% crossed-bootstrap intervals over whole
+  target speakers and whole sentences. Dotted: the pooled 34-speaker run; grey dashed:
+  global-statistics probe (leak floor). (a,~b)~ResNet34 and w2v-BERT~2.0, all cues transplanted;
+  (c)~prosody probes, all cues (probe cosine scale); (d)~both models, F0 only, corrected.}
+  \label{fig:allsstar}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{ALLSSTAR (131 talkers): donor effects survive the similarity correction only up
+  to $L=0.4$\,s.} Target-score change $\Delta(A)$ and donor-direction index $M$ with 95\% intervals
+  (crossed bootstrap over target speakers and sentences). The last blocks show the slow and the
+  global-statistics probe.}
+  \label{tab:allsstar}
+  \footnotesize
+  \begin{tabular}{llrrrrrrr}
+    \toprule
+    & & & \multicolumn{2}{c}{all cues} & \multicolumn{2}{c}{all cues, corr.} & \multicolumn{2}{c}{F0 only, corr.} \\
+    \cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+    scorer & $L$ (s) & $\Delta(A)$ & $M$ & 95\% CI & $M_{\mathrm{exact}}$ & CI & $M_{\mathrm{exact}}$ & CI \\
+    \midrule
+    \AllsstarTableRows
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Is prosody used as a tie-breaker?}\label{sec:tiebreak}
+Neururer et~al.~\cite{neururer2023} suggest that models exploit supra-segmental and frame-level information
+jointly under difficult conditions. A natural refinement is that prosody carries a small weight and
+matters mainly when timbre leaves two voices ambiguous. If so, $M$ should grow with the similarity
+of target and donor, measured by each model as the cosine between their enrollment embeddings.
+
+$M$ cannot be correlated with similarity directly. If a transplant mainly pushes $e(x')$ away from
+$A$, every speaker $s$ loses score roughly in proportion to its similarity to $A$,
+$\Delta(s)\approx a+b\,\mathrm{sim}(A,s)$, so a donor similar to $A$ receives a negative $M$
+regardless of any use of prosody. On CMU ARCTIC alone, where only the averages $\Delta(B)$ and
+$\Delta(\mathcal C)$ were stored, this term produced rank correlations between
+$-0.07$ and $-0.60$ between similarity and $M$. In the pooled run we fit $a$ and $b$ per trial on the score changes towards
+all 32 speakers that are neither target nor donor and remove the fitted value from the donor's
+change: $M_{\text{exact}}=\Delta(B)-(a+b\,\mathrm{sim}(A,B))$.
+
+Across the \TBN{} combinations of model, cue set and cutoff, the rank correlation between pair
+similarity and $M_{\text{exact}}$ over the \TBPairs{} ordered pairs lies between \TBRhoMin{} and
+\TBRhoMax, and every 95\% interval (bootstrap over pairs) includes zero. The same holds at larger
+scale: on ALLSSTAR, with \AlTBPairs{} ordered pairs per cutoff, the correlations across the \AlTBN{}
+combinations of model, cue set and cutoff lie between \AlTBRhoMin{} and \AlTBRhoMax{}, every 95\%
+interval (half-width at most \AlTBHalfWidth) including zero. We find no indication that either
+model uses prosody preferentially to separate similar-sounding speakers. The test is limited
+by the range of similarities: very close pairs, where a tie-breaker would matter most, are rare even
+among 131 talkers.
+
+\subsection{Discussion and limitations}
+\textbf{RQ1.} Within this setting, the answer is no: neither model uses the temporal course of F0,
+rhythm and energy to decide who is speaking, although both are sensitive to it and although the
+same transplanted signals carry enough speaker-specific prosody for a simple probe to follow the
+donor. This extends the conclusion of Neururer et~al.~\cite{neururer2023} from CNN/RNN/ResNet models trained in the
+laboratory to a production-grade ResNet34 and a self-supervised Conformer model, using a test that
+does not depend on destroying temporal structure. \textbf{RQ2:} the 131-talker ALLSSTAR run
+locates the limit at 0.4\,s: a small effect survives the similarity correction only while
+modulations faster than 0.4\,s are transplanted, at the scale of phones and syllables, and part of
+it is leaked global statistics rather than temporal structure (with F0 alone it vanishes). Beyond
+0.4\,s, in the supra-segmental range, the corrected effect is at most about $+0.002$ in both
+models, while the slow probe still reads \AlPSAllMeight{} at 0.8\,s and \AlPSAllMsixteen{} at
+1.6\,s, so use at those timescales would have been detected. Nor do the models reserve prosody for
+similar-sounding voices.
+
+The sensitivity without use is itself informative: the models' embeddings change when prosody
+changes, but in directions unrelated to speaker identity, consistent with prosody acting as a
+nuisance the models were trained to be invariant to rather than as an identity cue.
+
+\textbf{Limitations.}
+\begin{itemize}
+  \item \emph{Sample size and statistics.} In the smaller runs, trials share speakers and sentences,
+  so the bootstrap intervals over trials are optimistic. In the ALLSSTAR run the intervals instead
+  resample whole target speakers and whole sentences together (crossed bootstrap); with 131
+  speakers, an effect at $L\ge0.8$\,s larger than about $+0.002$ cosine (the corrected upper
+  interval bounds) is ruled out, a smaller one cannot be excluded.
+  \item \emph{Corpus.} The transplanted sentences are clean, read speech in all three runs, unlike
+  the conversational VoxCeleb data the models were trained on; read prosody may be less
+  speaker-specific than spontaneous prosody. L2-ARCTIC and ALLSSTAR add non-native,
+  accent-shaped speech, and in the ALLSSTAR run enrollment is spontaneous, so the null result is
+  not an artifact of read-speech enrollment.
+  \item \emph{Leakage at short cutoffs.} For $L\le0.2$\,s the transplant shifts global statistics
+  that the global-statistics probe picks up, so the models' small effect there cannot be attributed
+  to temporal structure alone.
+  \item \emph{Scope of cues.} Only F0, rhythm and energy are transplanted. Long-range spectral
+  dynamics (e.g.\ formant trajectories across syllables) and voice-quality dynamics are not tested.
+  \item \emph{Moment matching.} Rescaling F0 to the target's mean and standard deviation slightly
+  alters the contour even at large $L$, visible as a residual target-score drop at $L=3.2$\,s.
+  \item \emph{Two models.} Other architectures (e.g.\ WavLM-based or ReDimNet models) are untested.
+\end{itemize}
+
+\section{Conclusions}\label{sec:conclusions}
+
+\subsection{Summary}
+We asked whether state-of-the-art speaker verification models exploit supra-segmental prosody and
+up to which timescale. Instead of destroying temporal structure, we transplanted a donor's
+intonation, rhythm and energy---only the part slower than a cutoff $L$ and without the donor's
+global statistics---onto natural speech of a target speaker, and measured whether the frozen
+model's embedding moves towards the donor. Prosody-only probes demonstrated that this test detects
+prosody use where it exists and that its timescale read-out works to within a factor of two. Both
+WeSpeaker ResNet34 and the self-supervised w2v-BERT~2.0 model were strongly disturbed by the
+transplant but moved towards the donor by at most about a sixth of that disturbance, with intervals
+that include zero at nearly every cutoff. A replication with 34 speakers, including 24 non-native
+ones, and a dense run on 131 ALLSSTAR talkers with spontaneous enrollment (330,120 transplants)
+resolved a small donor effect only for transplants containing modulations faster than 0.4\,s---partly
+explained by leaked global statistics and absent for F0 alone---and bounded any supra-segmental
+($L\ge0.8$\,s) effect below about $+0.002$; an exact similarity
+analysis found no tie-breaker use of prosody. Within the limits of read-speech studies, current
+speaker verification models therefore do not measurably use supra-segmental prosody; their
+self-attention's ability to span an utterance is not put to use for prosodic identity cues. The
+method itself---a direction-based criterion with calibrating controls, needing no retraining---is a
+reusable instrument for asking what a frozen model listens to.
+
+\subsection{Future work}
+\paragraph{Short term.}
+\begin{itemize}
+  \item Remove the global-statistics leak at short cutoffs (e.g.\ by matching voiced fraction and
+  energy distribution) so that the sub-0.4\,s effect can be attributed to temporal structure; the
+  ALLSSTAR analysis already resamples whole speakers and sentences together.
+  \item Run the rhythm-only and energy-only cue sets, already supported by the code.
+  \item Add WavLM-based and other recent models (e.g.\ ReDimNet) to the comparison.
+  \item Strengthen the fast probe's calibration by removing the per-utterance normalisation that
+  couples its bands to slow changes.
+\end{itemize}
+\paragraph{Mid term.}
+\begin{itemize}
+  \item Transplant prosody in spontaneous rather than read speech, e.g.\ with TTS-generated
+  parallel versions of spontaneous recordings; add noise
+  and reverberation after the transplant to test whether harder conditions bring prosody into use.
+  \item Replace the linear probes by a small trained prosody network as a stronger positive control.
+  \item Extend the transplant to long-range spectral dynamics, e.g.\ by transplanting slowly varying
+  formant or voice-quality trajectories with a neural vocoder.
+  \item Localise the sensitivity: measure which layers of w2v-BERT change most under transplantation.
+\end{itemize}
+\paragraph{Long term.}
+\begin{itemize}
+  \item Train or fine-tune verification models that are encouraged to use prosody (e.g.\ with
+  timbre-equalised training data or auxiliary prosody objectives) and use the donor-direction test
+  to verify that they do, testing the long-standing expectation that prosody can substantially
+  reduce error rates.
+  \item Use the test as a standard audit for what speaker anonymisation and voice-conversion
+  systems must change to defeat a given verifier.
+\end{itemize}
+
+\section*{Acknowledgments}
+Experiments in this work were run and tracked with OpenResearch~\cite{openresearch}.
+
+\begin{thebibliography}{99}
+
+\bibitem{li2025w2vbert} Z.~Li, M.~Cheng, and M.~Li, ``Enhancing speaker verification with w2v-BERT 2.0 and knowledge distillation guided structured pruning,'' 2025, \href{https://arxiv.org/abs/2510.04213}{arXiv:2510.04213}.
+
+\bibitem{adami2003} A.~G. Adami, R.~Mihaescu, D.~A. Reynolds, and J.~J. Godfrey, ``Modeling prosodic dynamics for speaker recognition,'' in \emph{Proc. IEEE Int. Conf. Acoust., Speech, Signal Process. (ICASSP)}, 2003, \doi{10.1109/ICASSP.2003.1202761}.
+
+\bibitem{shriberg2005} E.~Shriberg, L.~Ferrer, S.~Kajarekar, A.~Venkataraman, and A.~Stolcke, ``Modeling prosodic feature sequences for speaker recognition,'' \emph{Speech Commun.}, vol.~46, no.~3--4, pp.~455--472, 2005, \doi{10.1016/j.specom.2005.02.018}.
+
+\bibitem{reynolds2003} D.~A. Reynolds, W.~Andrews, J.~Campbell, J.~Navr\'atil, B.~Peskin, A.~Adami \emph{et~al.}, ``The SuperSID project: Exploiting high-level information for high-accuracy speaker recognition,'' in \emph{Proc. IEEE Int. Conf. Acoust., Speech, Signal Process. (ICASSP)}, 2003, \doi{10.1109/ICASSP.2003.1202760}.
+
+\bibitem{neururer2023} D.~Neururer, V.~Dellwo, and T.~Stadelmann, ``Deep neural networks for automatic speaker recognition do not learn supra-segmental temporal features,'' 2023, \href{https://arxiv.org/abs/2311.00489}{arXiv:2311.00489}.
+
+\bibitem{snyder2018} D.~Snyder, D.~Garcia-Romero, G.~Sell, D.~Povey, and S.~Khudanpur, ``X-vectors: Robust DNN embeddings for speaker recognition,'' in \emph{Proc. IEEE Int. Conf. Acoust., Speech, Signal Process. (ICASSP)}, 2018, \doi{10.1109/ICASSP.2018.8461375}.
+
+\bibitem{wang2023wespeaker} H.~Wang \emph{et~al.}, ``Wespeaker: A research and production oriented speaker embedding learning toolkit,'' in \emph{Proc. IEEE Int. Conf. Acoust., Speech, Signal Process. (ICASSP)}, 2023, \href{https://arxiv.org/abs/2210.17016}{arXiv:2210.17016}.
+
+\bibitem{he2016} K.~He, X.~Zhang, S.~Ren, and J.~Sun, ``Deep residual learning for image recognition,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, \href{https://arxiv.org/abs/1512.03385}{arXiv:1512.03385}.
+
+\bibitem{chung2018} J.~S. Chung, A.~Nagrani, and A.~Zisserman, ``VoxCeleb2: Deep speaker recognition,'' in \emph{Proc. Interspeech}, 2018, \href{https://arxiv.org/abs/1806.05622}{arXiv:1806.05622}.
+
+\bibitem{boersma2001} P.~Boersma, ``Praat, a system for doing phonetics by computer,'' \emph{Glot Int.}, vol.~5, no.~9/10, pp.~341--345, 2001.
+
+\bibitem{jadoul2018} Y.~Jadoul, B.~Thompson, and B.~de~Boer, ``Introducing Parselmouth: A Python interface to Praat,'' \emph{J. Phonetics}, vol.~71, pp.~1--15, 2018, \doi{10.1016/j.wocn.2018.07.001}.
+
+\bibitem{moulines1990} E.~Moulines and F.~Charpentier, ``Pitch-synchronous waveform processing techniques for text-to-speech synthesis using diphones,'' \emph{Speech Commun.}, vol.~9, no.~5--6, pp.~453--467, 1990, \doi{10.1016/0167-6393(90)90021-Z}.
+
+\bibitem{sakoe1978} H.~Sakoe and S.~Chiba, ``Dynamic programming algorithm optimization for spoken word recognition,'' \emph{IEEE Trans. Acoust., Speech, Signal Process.}, vol.~26, no.~1, pp.~43--49, 1978, \doi{10.1109/TASSP.1978.1163055}.
+
+\bibitem{topbas2026} E.~B. Topbas, S.~Madikeri, E.~Pellegrino, and V.~Dellwo, ``Input representation, not model size or pretraining scale, shapes speaker verification robustness to temporal degradation,'' 2026, \href{https://arxiv.org/abs/2610.12539}{arXiv:2610.12539}.
+
+\bibitem{everson2026} K.~Everson and M.~Ostendorf, ``Preserving prosody in speaker anonymization,'' 2026, \href{https://arxiv.org/abs/2611.28290}{arXiv:2611.28290}.
+
+\bibitem{saberi1999} K.~Saberi and D.~R. Perrott, ``Cognitive restoration of reversed speech,'' \emph{Nature}, vol.~398, p.~760, 1999, \doi{10.1038/19652}.
+
+\bibitem{kominek2004} J.~Kominek and A.~W. Black, ``The CMU Arctic speech databases,'' in \emph{Proc. 5th ISCA Speech Synthesis Workshop}, 2004.
+
+\bibitem{zhao2018} G.~Zhao, S.~Sonsaat, A.~Silpachai, I.~Lu\v{c}i\'c, E.~Chukharev-Hudilainen, J.~Levis, and R.~Gutierrez-Osuna, ``L2-ARCTIC: A non-native English speech corpus,'' in \emph{Proc. Interspeech}, 2018, \doi{10.21437/Interspeech.2018-1110}.
+
+\bibitem{bradlownd} A.~R.~Bradlow, ``ALLSSTAR: Archive of L1 and L2 scripted and spontaneous transcripts and recordings,'' TalkBank SpeechBox, Northwestern University, \url{https://speechbox.linguistics.northwestern.edu/allsstar}.
+
+\bibitem{openresearch} alphaXiv, ``OpenResearch: The local-first harness and workspace for research agents,'' 2026. [Online]. Available: \url{https://github.com/alphaXiv/OpenResearch}
+
+\end{thebibliography}
+
+\end{document}
