@@ -29,6 +29,8 @@ done
 echo "${ORX_RUN_ID:-$$}" > "$CLAIMS/$SHARD/run"
 trap 'rm -rf "$CLAIMS/$SHARD"' EXIT   # replaced by finish() below once outputs exist
 export PROSODY_SHARD="$SHARD/$PROSODY_SHARDS"
+# Finished target speakers are saved here, so a relaunch after a time limit skips them.
+export PROSODY_PARTIAL_DIR="$HOME/orx-results/${ORX_EXPERIMENT:-prosody-sweep}/partial"
 echo "shard $PROSODY_SHARD"
 
 report '{"phase":"install"}'
