@@ -1,15 +1,14 @@
 # Pair-swap test (src/pair_swap.py, doc/sst-pair-swap-test-plan.ipynb).
-model: wavlm                    # resnet34 | w2vbert | wavlm
+# Fine-scale sweep: 2b = 960, 480, 240, 120, 60, 30 ms  ->  b = 480 ... 15 ms.
+model: w2vbert                     # resnet34 | w2vbert | wavlm
 vox1: ~/.cache/datasets/voxceleb1   # overridden by $VOX1 (the job's staged copy)
 trials: list_test_hard2.txt     # VoxCeleb1-H cleaned
 max_trials: null                # a number for a smoke test
 crop_s: 3.84
 fade_s: 0.005
-blocks_ms: [120, 240, 480]
-# Explicit test conditions (default: OS and PS/BS/BS' for every blocks_ms). RM/RM' are the
-# roughness-matched shuffles (src/pair_swap.py's roughness_matched_shuffle), with their own seeds.
-conditions: [OS, PS120, BS120, "BS'120", RM120, "RM'120", PS240, BS240, "BS'240", RM240, "RM'240"]
-batch_size: 16                  # utterances per batch (x 10 conditions)
+blocks_ms: [480, 240, 120, 60, 30, 15]
+# Default test conditions: OS and PS/BS/BS' for every blocks_ms (19 conditions).
+batch_size: 16                  # utterances per batch (x 19 conditions)
 num_workers: 8                  # overridden by SLURM_CPUS_PER_TASK
 n_boot: 1000
 margin_rel: 0.10                # equivalence margin, relative to EER(PS_b)
