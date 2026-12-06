@@ -21,7 +21,9 @@ nvidia-smi --query-gpu=name,memory.total --format=csv || true
 CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')
 if [ -n "$CAP" ] && [ "$CAP" -lt 80 ]; then
     echo "GPU compute capability $CAP: installing the CUDA 12.6 builds of torch and torchaudio"
-    uv pip install --reinstall-package torch --reinstall-package torchaudio \
+    # uv pip doesn't find the environment uv sync built (the cluster's uv module puts it under /scratch): name it.
+    VENV_PYTHON=$(uv run --frozen --no-sync python -c "import sys; print(sys.executable)")
+    uv pip install --python "$VENV_PYTHON" --reinstall-package torch --reinstall-package torchaudio \
         --index https://download.pytorch.org/whl/cu126 --default-index https://pypi.org/simple \
         "torch==2.14.1+cu126" "torchaudio==2.11.0+cu126"
 fi
