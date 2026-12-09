@@ -11,6 +11,8 @@ report '{"phase":"install"}'
 type module >/dev/null 2>&1 || source /etc/profile.d/lmod.sh
 module load python
 module load uv
+unset PIP_TARGET PYTHONPATH
+export HF_HOME="$HOME/.cache/huggingface"   # the cached checkpoints (the cluster default on /scratch is wiped)
 uv sync --frozen
 
 report '{"phase":"stage"}'
