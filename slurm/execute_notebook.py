@@ -15,7 +15,7 @@ import nbformat
 path = sys.argv[1]
 nb = nbformat.read(path, as_version=4)
 code_cells = [i for i, c in enumerate(nb.cells) if c.cell_type == "code"]
-client = nbclient.NotebookClient(nb, timeout=4 * 3600, kernel_name="python3", resources={"metadata": {"path": "."}})
+client = nbclient.NotebookClient(nb, timeout=None, kernel_name="python3", resources={"metadata": {"path": "."}})
 
 
 def report(obj):
