@@ -20,7 +20,7 @@ CC=$(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader 2>/dev/null |
 echo "GPU: ${CC:-none}"
 SYNC=--frozen
 if [ -n "$CC" ] && awk -v c="${CC##*, }" 'BEGIN { exit !(c < 7.5) }'; then
-    uv pip install --reinstall-package torch --reinstall-package torchaudio \
+    uv pip install --python "${UV_PROJECT_ENVIRONMENT:-.venv}" --reinstall-package torch --reinstall-package torchaudio \
         "torch==2.14.1+cu126" "torchaudio==2.11.0+cu126" --index-url https://download.pytorch.org/whl/cu126
     SYNC=--no-sync
 fi
