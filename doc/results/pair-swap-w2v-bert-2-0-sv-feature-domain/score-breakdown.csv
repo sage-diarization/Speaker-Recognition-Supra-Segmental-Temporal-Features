@@ -1,0 +1,85 @@
+system,condition,mean_target,mean_nontarget
+"w2v-BERT 2.0 SV, feature domain",OS,0.6732535,0.094402656
+"w2v-BERT 2.0 SV, feature domain",PS20,0.65578,0.254778
+"w2v-BERT 2.0 SV, feature domain",BS20,0.75048923,0.64424956
+"w2v-BERT 2.0 SV, feature domain",BS'20,0.7503797,0.6441367
+"w2v-BERT 2.0 SV, feature domain",PS40,0.6903998,0.41004324
+"w2v-BERT 2.0 SV, feature domain",BS40,0.6801618,0.47402948
+"w2v-BERT 2.0 SV, feature domain",BS'40,0.68053144,0.47441846
+"w2v-BERT 2.0 SV, feature domain",PS80,0.66829956,0.31351054
+"w2v-BERT 2.0 SV, feature domain",BS80,0.63330483,0.2766775
+"w2v-BERT 2.0 SV, feature domain",BS'80,0.6330008,0.27694926
+"w2v-BERT 2.0 SV, feature domain",PS120,0.6464339,0.19998544
+"w2v-BERT 2.0 SV, feature domain",BS120,0.62870795,0.18162313
+"w2v-BERT 2.0 SV, feature domain",BS'120,0.62861377,0.18159643
+"w2v-BERT 2.0 SV, feature domain",PS160,0.6399789,0.14105664
+"w2v-BERT 2.0 SV, feature domain",BS160,0.6315538,0.13502869
+"w2v-BERT 2.0 SV, feature domain",BS'160,0.63147926,0.13485046
+"w2v-BERT 2.0 SV, feature domain",PS240,0.6443546,0.10372352
+"w2v-BERT 2.0 SV, feature domain",BS240,0.64086026,0.1027074
+"w2v-BERT 2.0 SV, feature domain",BS'240,0.6408344,0.10288921
+"w2v-BERT 2.0 SV, feature domain",PS320,0.65047514,0.09446847
+"w2v-BERT 2.0 SV, feature domain",BS320,0.6483385,0.09412226
+"w2v-BERT 2.0 SV, feature domain",BS'320,0.64835376,0.0941305
+"w2v-BERT 2.0 SV, feature domain",PS480,0.65789264,0.09083159
+"w2v-BERT 2.0 SV, feature domain",BS480,0.65679336,0.090792805
+"w2v-BERT 2.0 SV, feature domain",BS'480,0.6569247,0.09082459
+"w2v-BERT 2.0 SV, feature domain",PS640,0.6618092,0.09075215
+"w2v-BERT 2.0 SV, feature domain",BS640,0.66135246,0.09077197
+"w2v-BERT 2.0 SV, feature domain",BS'640,0.6613145,0.09076706
+bag of frames (- control),OS,0.0005301748,-0.00026645864
+bag of frames (- control),PS20,0.00053017406,-0.00026645817
+bag of frames (- control),BS20,0.0005301737,-0.0002664601
+bag of frames (- control),BS'20,0.000530175,-0.00026645898
+bag of frames (- control),PS40,0.0005301742,-0.00026645837
+bag of frames (- control),BS40,0.0005301743,-0.0002664592
+bag of frames (- control),BS'40,0.0005301739,-0.00026646076
+bag of frames (- control),PS80,0.0005301743,-0.00026645855
+bag of frames (- control),BS80,0.00053017534,-0.0002664587
+bag of frames (- control),BS'80,0.0005301731,-0.00026645957
+bag of frames (- control),PS120,0.0005301736,-0.0002664589
+bag of frames (- control),BS120,0.00053017354,-0.00026645925
+bag of frames (- control),BS'120,0.00053017394,-0.00026645968
+bag of frames (- control),PS160,0.00053017435,-0.0002664587
+bag of frames (- control),BS160,0.00053017377,-0.00026645832
+bag of frames (- control),BS'160,0.0005301734,-0.00026646012
+bag of frames (- control),PS240,0.00053017493,-0.0002664588
+bag of frames (- control),BS240,0.0005301735,-0.00026645974
+bag of frames (- control),BS'240,0.0005301734,-0.00026645933
+bag of frames (- control),PS320,0.00053017505,-0.00026645826
+bag of frames (- control),BS320,0.00053017517,-0.00026646012
+bag of frames (- control),BS'320,0.0005301732,-0.00026646146
+bag of frames (- control),PS480,0.0005301756,-0.00026645962
+bag of frames (- control),BS480,0.0005301749,-0.0002664588
+bag of frames (- control),BS'480,0.0005301744,-0.00026645843
+bag of frames (- control),PS640,0.00053017517,-0.00026645858
+bag of frames (- control),BS640,0.00053017394,-0.0002664614
+bag of frames (- control),BS'640,0.0005301737,-0.00026645968
+contour (+ control),OS,0.021435974,0.005640135
+contour (+ control),PS20,0.03280241,0.018074527
+contour (+ control),BS20,0.5183356,0.5177098
+contour (+ control),BS'20,0.51904005,0.5187441
+contour (+ control),PS40,0.07519377,0.062196486
+contour (+ control),BS40,0.4453058,0.4453381
+contour (+ control),BS'40,0.44495365,0.4449317
+contour (+ control),PS80,0.14335519,0.13007167
+contour (+ control),BS80,0.29503444,0.2935542
+contour (+ control),BS'80,0.29235825,0.2930993
+contour (+ control),PS120,0.11389661,0.10365123
+contour (+ control),BS120,0.2000526,0.19915968
+contour (+ control),BS'120,0.20201589,0.20071629
+contour (+ control),PS160,0.12930599,0.11918297
+contour (+ control),BS160,0.14603312,0.14429526
+contour (+ control),BS'160,0.14746527,0.14512223
+contour (+ control),PS240,0.08258518,0.07601169
+contour (+ control),BS240,0.10434634,0.100231566
+contour (+ control),BS'240,0.103404716,0.09996988
+contour (+ control),PS320,0.08177543,0.074772775
+contour (+ control),BS320,0.07133048,0.06539286
+contour (+ control),BS'320,0.07282885,0.06659789
+contour (+ control),PS480,0.0497043,0.039626446
+contour (+ control),BS480,0.043955345,0.035583068
+contour (+ control),BS'480,0.044786803,0.035028603
+contour (+ control),PS640,0.033595175,0.023589082
+contour (+ control),BS640,0.032067746,0.023511143
+contour (+ control),BS'640,0.033790328,0.02228304
