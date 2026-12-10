@@ -1,14 +1,16 @@
-# Pair-swap test (src/pair_swap.py, doc/sst-pair-swap-test-plan.ipynb).
-# Fine-scale sweep matching the notebook BLOCKS_S: 2b = 1536, 768, 384, 192, 96, 48, 24 ms  ->  b = 768 ... 12 ms.
-model: w2vbert                     # resnet34 | w2vbert | wavlm
+# Pair-swap test (src/pair_swap.py) in w2v-BERT 2.0's feature domain (doc/sst-pair-swap-feature-domain-w2vbert.ipynb):
+# blocks of the model's own log-mel frames are permuted before its per-bin normalization and 2-frame stacking.
+# b = 20 ... 640 ms (1 ... 32 model frames; the doubling sweep on the 20 ms frame grid plus 120/240/480): 2b = 40 ... 1280 ms.
+model: w2vbert                     # the feature domain is w2v-BERT 2.0 only
+domain: features                   # waveform (default) | features
 vox1: ~/.cache/datasets/voxceleb1   # overridden by $VOX1 (the job's staged copy)
 trials: list_test_hard2.txt     # VoxCeleb1-H cleaned
 max_trials: null                # a number for a smoke test
 crop_s: 3.84
-fade_s: 0.005
-blocks_ms: [768, 384, 192, 96, 48, 24, 12]
-# Default test conditions: OS and PS/BS/BS' for every blocks_ms (22 conditions).
-batch_size: 16                  # utterances per batch (x 22 conditions)
+fade_s: 0.005                   # unused in the feature domain
+blocks_ms: [20, 40, 80, 120, 160, 240, 320, 480, 640]
+# Default test conditions: OS and PS/BS/BS' for every blocks_ms (28 conditions).
+batch_size: 16                  # utterances per batch (x 28 conditions)
 num_workers: 8                  # overridden by SLURM_CPUS_PER_TASK
 n_boot: 1000
 margin_rel: 0.10                # equivalence margin, relative to EER(PS_b)
