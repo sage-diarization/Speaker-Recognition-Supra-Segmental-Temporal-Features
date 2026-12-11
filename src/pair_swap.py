@@ -161,6 +161,79 @@ def condition_input(x, utt, cond, crop_s, fade_s):
     return arrange(x, b_ms / 1000, order, fade_s)
 
 
+# --- feature domain (doc/sst-pair-swap-feature-domain-w2vbert.ipynb) -------------
+# Blocks of w2v-BERT 2.0's own log-mel frames (10 ms hop, 25 ms window) are permuted before the
+# feature extractor's per-mel-bin normalization and 2-frame stacking, so every model frame of a
+# condition is one of OS's: the joins add no new frames.
+
+LOGMEL_WIN, LOGMEL_HOP = 400, 160
+
+
+def feature_crop(w, crop_s):
+    """The central crop that gives exactly crop_s * 100 log-mel frames."""
+    n = round(crop_s * SR) + LOGMEL_WIN - LOGMEL_HOP
+    if len(w) < n:
+        raise ValueError(f"utterance of {len(w) / SR:.2f} s is shorter than the crop")
+    s = (len(w) - n) // 2
+    return w[s: s + n]
+
+
+_FE = None
+
+
+def raw_logmel(x):
+    """(frames, 80): the extractor's own log-mel, before normalization and stacking."""
+    global _FE
+    if _FE is None:
+        from .data.features import _w2vbert_feature_extractor
+        _FE = _w2vbert_feature_extractor()
+    return _FE._extract_fbank_features(x)
+
+
+def logmel_model_input(L):
+    """(frames / 2, 160): normalized per mel bin over the utterance (as SeamlessM4TFeatureExtractor does), two frames stacked."""
+    Z = (L - L.mean(0)) / np.sqrt(L.var(0, ddof=1) + 1e-7)
+    return Z.reshape(len(Z) // 2, 2 * Z.shape[1])
+
+
+def condition_logmel(L, utt, cond, crop_s):
+    """The log-mel frames L rearranged for a condition, with the waveform plan's block orders and seeds."""
+    if cond == "OS":
+        return L
+    kind, b_ms = split_condition(cond)
+    n = round(crop_s * 1000 / b_ms)
+    assert n * b_ms == round(crop_s * 1000) and b_ms % 20 == 0, "blocks must be whole model frames"
+    if kind == "PS":
+        order = pair_swap(n)
+    elif kind in ("BS", "BS'"):
+        order = block_shuffle(n, np.random.default_rng([zlib.crc32(utt.encode()), SHUFFLE_SEEDS[kind]]))
+    else:
+        raise ValueError(f"{cond}: the feature domain has OS, PS, BS and BS' only")
+    f = b_ms // 10
+    return np.concatenate([L[i * f: (i + 1) * f] for i in order])
+
+
+def contour_features(L):
+    """Positive control in the feature domain: 13 features that exist only in the arrangement of the
+    log-mel frames (modulation spectra 0.25-4 Hz of the energy and spectral-centroid contours, their
+    slopes, energy autocorrelation at 250/500/1000 ms)."""
+    p = np.exp(L - L.max())
+    energy = np.log(p.sum(1) + 1e-10)
+    centroid = (p * np.arange(L.shape[1])).sum(1) / (p.sum(1) + 1e-10)
+
+    def bands(x, fs=100, edges=((0.25, 0.5), (0.5, 1), (1, 2), (2, 4))):
+        s = np.abs(np.fft.rfft((x - x.mean()) * np.hanning(len(x)), 4096)) ** 2
+        f = np.fft.rfftfreq(4096, 1 / fs)
+        total = s[(f >= 0.25) & (f < 8)].sum() + 1e-10
+        return [s[(f >= a) & (f < c)].sum() / total for a, c in edges]
+
+    t = np.arange(len(L))
+    slope = lambda x: np.polyfit(t, x, 1)[0] * len(L) / (x.std() + 1e-6)
+    ez = (energy - energy.mean()) / (energy.std() + 1e-6)
+    return np.array(bands(energy) + bands(centroid) + [slope(energy), slope(centroid)]
+                    + [np.mean(ez[l:] * ez[:-l]) for l in (25, 50, 100)], dtype=np.float32)
+
+
 # --- positive control: order-dependent prosody features -------------------------
 
 def prosody_features(y, hop=160, win=640):
@@ -282,8 +355,17 @@ class Utterances(torch.utils.data.Dataset):
         utt = self.utts[i]
         w, sr = sf.read(self.cfg["vox1"] / "wav" / utt, dtype="float32")
         assert sr == SR
-        x = central_crop(w, self.cfg["crop_s"], self.cfg["fade_s"])
         feats, bag, pros = [], [], []
+        if self.cfg.get("domain", "waveform") == "features":
+            L = raw_logmel(feature_crop(w, self.cfg["crop_s"]))
+            for cond in self.conds:
+                Lc = condition_logmel(L, utt, cond, self.cfg["crop_s"])
+                X = logmel_model_input(Lc).astype(np.float32)
+                feats.append(X)
+                bag.append(np.concatenate([X.mean(0), X.std(0)]))   # the model's own frames: identical in every condition
+                pros.append(contour_features(Lc))
+            return i, np.stack(feats), np.stack(bag), np.stack(pros)
+        x = central_crop(w, self.cfg["crop_s"], self.cfg["fade_s"])
         for cond in self.conds:
             y = condition_input(x, utt, cond, self.cfg["crop_s"], self.cfg["fade_s"])
             f = featurize(self.cfg["model"], y)
@@ -300,6 +382,8 @@ def embed(cfg, utts):
     model = build_model(cfg["model"])
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
+    fp16 = device == "cuda" and torch.cuda.get_device_capability()[0] >= 7   # P40 (sm_61) is slow in FP16: FP32 there
+    print(f"device {device}{' ' + torch.cuda.get_device_name() if device == 'cuda' else ''}, FP16 {fp16}", flush=True)
     data = torch.utils.data.DataLoader(Utterances(utts, cfg), batch_size=cfg["batch_size"],
                                        num_workers=cfg["num_workers"], collate_fn=collate)
     n_cond = len(conditions(cfg))
@@ -309,7 +393,7 @@ def embed(cfg, utts):
     for batch in data:
         idx = [b[0] for b in batch]
         x = torch.from_numpy(np.concatenate([b[1] for b in batch])).to(device)  # (batch * n_cond, frames, dims)
-        with torch.no_grad(), torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
+        with torch.no_grad(), torch.autocast(device, dtype=torch.float16, enabled=fp16):
             e = model(x[:, None]).backend.float().cpu().numpy().reshape(len(batch), n_cond, -1)
         for name, part in (("model", e), ("bag of frames (- control)", np.stack([b[2] for b in batch])),
                            ("prosody (+ control)", np.stack([b[3] for b in batch]))):
@@ -394,6 +478,8 @@ def main(config_path):
     out_dir = Path(os.environ.get("OUTPUT_DIR", "pair-swap-output"))
     out_dir.mkdir(parents=True, exist_ok=True)
     print("config:", {k: str(v) for k, v in cfg.items()}, flush=True)
+    features = cfg.get("domain", "waveform") == "features"
+    assert not features or cfg["model"] == "w2vbert", "the feature domain is w2v-BERT 2.0's log-mel input"
 
     trials = pd.read_csv(cfg["vox1"] / cfg["trials"], sep=" ", names=["label", "enrol", "test"])
     if cfg.get("max_trials"):
@@ -413,8 +499,11 @@ def main(config_path):
     rows, breakdown, sensitivity = [], [], []
     model_name = {"resnet34": "WeSpeaker ResNet34-LM", "w2vbert": "w2v-BERT 2.0 SV",
                   "wavlm": "WavLM Large + ECAPA-TDNN"}[cfg["model"]]
+    names = {"model": model_name + (", feature domain" if features else "")}
+    if features:
+        names["prosody (+ control)"] = "contour (+ control)"
     for done, (key, e) in enumerate(emb.items(), 1):
-        name = model_name if key == "model" else key
+        name = names.get(key, key)
         if key == "prosody (+ control)":   # z-scored with the OS features of all test utterances (no training)
             e = (e - e[:, 0].mean(0)) / (e[:, 0].std(0) + 1e-9)
         if key == "bag of frames (- control)":
@@ -446,7 +535,7 @@ def main(config_path):
         report({"row": "delta", "m": {"system": f'{r["system"]} ({r["shuffle"]})', "b_ms": r["b_ms"], "delta": round(r["delta"], 4),
                                       "delta_lo95": round(r["delta_lo95"], 4), "delta_hi95": round(r["delta_hi95"], 4),
                                       "eer_ps": round(r["eer_ps"], 4), "verdict": r["verdict"]}})
-    m = res[res.system == model_name]
+    m = res[res.system == names["model"]]
     at = m[(m.b_ms == 240) & (m.shuffle == "BS")] if ((m.b_ms == 240) & (m.shuffle == "BS")).any() else m.iloc[:1]
     report({"m": {"model_eer_os": round(float(m.eer_os.iloc[0]), 4),
                   "model_mde_240": round(float(at.mde.iloc[0]), 4),
